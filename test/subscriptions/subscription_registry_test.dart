@@ -36,4 +36,43 @@ void main() {
   test('removing an unknown filter does nothing', () {
     expect(registry.remove('nope'), isFalse);
   });
+
+  group('brokerFilters', () {
+    test('drops the filters another one covers', () {
+      registry
+        ..add('bedaya/+/state', Qos.atLeastOnce)
+        ..add('bedaya/lamp/state', Qos.atLeastOnce)
+        ..add('bedaya/lamp/telemetry', Qos.atMostOnce);
+      print('  ${registry.brokerFilters()}');
+      expect(registry.brokerFilters(), {
+        'bedaya/+/state': Qos.atLeastOnce,
+        'bedaya/lamp/telemetry': Qos.atMostOnce,
+      });
+    });
+
+    test('the cover gets the highest QoS of what it covers', () {
+      registry
+        ..add('bedaya/+/telemetry', Qos.atMostOnce)
+        ..add('bedaya/a1/telemetry', Qos.exactlyOnce);
+      expect(registry.brokerFilters(), {'bedaya/+/telemetry': Qos.exactlyOnce});
+    });
+
+    test('a refused filter covers nothing', () {
+      registry
+        ..add('bedaya/+/state', Qos.atLeastOnce)
+        ..add('bedaya/lamp/state', Qos.atLeastOnce);
+      expect(registry.brokerFilters(cannotCover: {'bedaya/+/state'}), {
+        'bedaya/+/state': Qos.atLeastOnce,
+        'bedaya/lamp/state': Qos.atLeastOnce,
+      });
+    });
+
+    test('a wider cover takes over from a narrower one', () {
+      registry
+        ..add('bedaya/a1/#', Qos.atMostOnce)
+        ..add('bedaya/a1/command/ack', Qos.atLeastOnce)
+        ..add('bedaya/#', Qos.atMostOnce);
+      expect(registry.brokerFilters(), {'bedaya/#': Qos.atLeastOnce});
+    });
+  });
 }

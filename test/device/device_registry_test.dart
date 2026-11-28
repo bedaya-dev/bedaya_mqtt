@@ -168,10 +168,8 @@ void main() {
       expect(registry['lamp']!.online, isFalse);
       expect(registry['lamp']!.state?.flag('relay'), isTrue);
       expect(registry['lamp']!.lastSeen, isNull, reason: 'only retained');
-      // Not `single`: the registry's `+/state` and this `lamp/state` are
-      // two subscriptions, and the broker sends a retained message on each.
-      expect(fromRemote, isNotEmpty);
-      expect(fromRemote.every((s) => s.flag('relay') == true), isTrue);
+      // Once, though the registry's `+/state` covers this `lamp/state`.
+      expect(fromRemote.single.flag('relay'), isTrue);
       await fresh.close();
     });
 

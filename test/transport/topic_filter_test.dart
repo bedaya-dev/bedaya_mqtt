@@ -22,6 +22,27 @@ void main() {
     }
   });
 
+  group('filterCovers', () {
+    final cases = <(String, String, bool)>[
+      ('bedaya/+/state', 'bedaya/lamp/state', true),
+      ('bedaya/+/state', 'bedaya/+/state', true),
+      ('bedaya/lamp/state', 'bedaya/+/state', false),
+      ('bedaya/+/state', 'bedaya/lamp/telemetry', false),
+      ('bedaya/#', 'bedaya/+/command/ack', true),
+      ('bedaya/#', 'bedaya', true),
+      ('bedaya/#', 'bedaya/#', true),
+      ('bedaya/+', 'bedaya/#', false),
+      ('bedaya/+/+', 'bedaya/a1/command/ack', false),
+      ('bedaya/a1', 'bedaya/a1/#', false),
+      ('#', 'anything/+/#', true),
+    ];
+    for (final (wide, narrow, expected) in cases) {
+      test('$wide covers $narrow  →  $expected', () {
+        expect(filterCovers(wide, narrow), expected);
+      });
+    }
+  });
+
   group('checkTopicName', () {
     test('accepts a normal topic', () {
       checkTopicName('bedaya/a1/telemetry');

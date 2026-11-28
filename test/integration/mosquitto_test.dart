@@ -168,6 +168,38 @@ void main() {
         expect(freshRegistry.devices, isEmpty);
       });
 
+      test('overlapping filters: each message once (Mosquitto sends one copy '
+          'per matching subscription)', () async {
+        final lampClient = make();
+        final lamp = lampClient.asDevice('lamp');
+        await within(lampClient.connect());
+        await within(lamp.reportState(const DeviceState({'relay': true})));
+
+        final controller = make();
+        controller.devices; // bedaya/+/telemetry, +/state, ...
+        final readings = <num?>[];
+        final states = <bool?>[];
+        controller
+            .device('lamp')
+            .on(BedayaTopics.telemetry)
+            .listen((t) => readings.add(t.number('lux')));
+        controller
+            .device('lamp')
+            .state
+            .listen((s) => states.add(s.flag('relay')));
+        await within(controller.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+
+        await lamp.publish(BedayaTopics.telemetry, const Telemetry({'lux': 1}));
+        await lamp.publish(BedayaTopics.telemetry, const Telemetry({'lux': 1}));
+        await within(lamp.reportState(const DeviceState({'relay': false})));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  telemetry: $readings, state: $states');
+        // Two real readings (equal, and both kept), not four.
+        expect(readings, [1, 1]);
+        expect(states, [true, false]);
+      });
+
       test('forgetDevice: the registry drops the device, a new client never '
           'sees it, no error', () async {
         final old = make();

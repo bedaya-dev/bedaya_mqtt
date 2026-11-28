@@ -70,6 +70,9 @@ class BedayaClient {
       _transport = transport ?? createTransport(_transportOptions(config)) {
     _checkPrefix(config.topicPrefix);
     _transportStates = _transport.states.listen(_onTransportState);
+    // Before any stream listens, so the cache is up to date when a stream
+    // sees a message.
+    _retainedIncoming = _transport.messages.listen(_rememberRetained);
     if (config.logger != null) {
       // One listener for tracing, however many streams are open.
       _traceIncoming = _transport.messages.listen(
@@ -152,6 +155,27 @@ class BedayaClient {
   /// every connect and when the last listener of a filter leaves. Commands
   /// wait here for their ack subscription ([_publishBefore]).
   final Map<String, Future<void>> _confirmations = {};
+
+  /// What the broker is subscribed to on this connection, with its QoS:
+  /// the [SubscriptionRegistry.brokerFilters] of the last [_syncBroker].
+  /// Cleared on every connect.
+  final Map<String, Qos> _brokerFilters = {};
+
+  /// Filters the broker refused on this connection. They can't cover
+  /// other filters, which are then subscribed one by one.
+  final Set<String> _refused = {};
+
+  /// The retained messages the broker sent on this connection, by topic,
+  /// kept up to date by later messages on the same topic. A new stream
+  /// whose filter is already covered sends no SUBSCRIBE, so the broker
+  /// sends it no retained message: it gets these instead.
+  final Map<String, RawMessage> _retained = {};
+  late final StreamSubscription<RawMessage> _retainedIncoming;
+
+  /// Counts connections, so a stream can tell a retained message sent
+  /// again on the same connection (a duplicate) from one after a
+  /// reconnect.
+  int _connection = 0;
 
   /// Every [subscribe] stream that is being listened to; [close] ends
   /// them. A stream leaves this set when it is cancelled.
@@ -317,8 +341,13 @@ class BedayaClient {
   Future<void> _onConnected() async {
     final ready = Completer<void>();
     _ready = ready.future;
-    // A new connection: answers from the old one say nothing about it.
+    // A new connection: answers from the old one say nothing about it,
+    // and the broker remembers none of our subscriptions.
     _confirmations.clear();
+    _brokerFilters.clear();
+    _refused.clear();
+    _retained.clear();
+    _connection++;
     _log(BedayaLogLevel.info, 'connected');
     _setState(const Connected());
     try {
@@ -331,14 +360,13 @@ class BedayaClient {
           ? SubscriptionContext.reconnect
           : SubscriptionContext.firstConnect;
       _connectedBefore = true;
-      final filters = _registry.filters;
-      if (filters.isNotEmpty) {
-        _log(BedayaLogLevel.debug, 'restoring ${filters.length} subscriptions');
+      if (_registry.filters.isNotEmpty) {
+        _log(
+          BedayaLogLevel.debug,
+          'restoring ${_registry.filters.length} subscriptions',
+        );
       }
-      await Future.wait([
-        for (final MapEntry(key: filter, value: qos) in filters.entries)
-          _subscribe(filter, qos, context),
-      ]);
+      await _syncBroker(context);
 
       final endpoint = _endpoint;
       if (endpoint != null) {
@@ -520,6 +548,7 @@ class BedayaClient {
     }
     _listenedStreams.clear();
     // Not awaited: see cancelNow.
+    cancelNow(_retainedIncoming);
     cancelNow(_traceIncoming);
     cancelNow(_transportStates);
     await _states.close();
@@ -868,17 +897,24 @@ class BedayaClient {
     RawMessage message,
     Duration left,
   ) async {
-    final answer = _confirmations[filter];
+    final (via, answer) = _confirmationFor(filter);
     if (answer == null) return true;
     try {
       await answer.timeout(left);
       return true;
+    } on SubscriptionException {
+      // A wider filter that covered this one was refused. It is now
+      // subscribed on its own (see _subscribe): wait for that instead.
+      if (via != filter && _confirmationFor(filter).$2 != answer) {
+        return _confirmed(filter, message, left);
+      }
+      rethrow;
     } on ConnectionException {
       // This answer belongs to a connection that is gone. Forget it, so
       // the loop can't spin on it before the state catches up; the
       // reconnect asks again.
-      if (identical(_confirmations[filter], answer)) {
-        _confirmations.remove(filter);
+      if (identical(_confirmations[via], answer)) {
+        _confirmations.remove(via);
       }
       return false;
     } on TimeoutException {
@@ -892,6 +928,19 @@ class BedayaClient {
         'deadline; ${message.topic} was not sent and will not be sent later',
       );
     }
+  }
+
+  /// The broker's answer that [filter] depends on: its own subscription,
+  /// or the one of the filter that covers it. With the filter it came from.
+  (String, Future<void>?) _confirmationFor(String filter) {
+    final own = _confirmations[filter];
+    if (own != null) return (filter, own);
+    for (final wide in _brokerFilters.keys) {
+      if (!_refused.contains(wide) && filterCovers(wide, filter)) {
+        return (wide, _confirmations[wide]);
+      }
+    }
+    return (filter, null);
   }
 
   /// Listens to [topic]. Params in [params] are fixed; the others match
@@ -918,6 +967,13 @@ class BedayaClient {
   /// [SubscriptionException] is reported on [errors] and the stream simply
   /// gets nothing; it never gets an error event. The client asks again
   /// after every reconnect, so fixing the ACL is enough.
+  ///
+  /// Streams whose filters overlap (`bedaya/+/state` and
+  /// `bedaya/lamp/state`) still get each message once: the broker is only
+  /// subscribed to the wider filter, and a stream that starts later gets
+  /// the retained messages from the client's memory. So the
+  /// [SubscriptionException] may name the wider filter. If the broker
+  /// refuses the wider one, the narrower ones are subscribed on their own.
   Stream<TopicMessage<T>> subscribe<T>(
     Topic<T> topic, {
     Map<String, String> params = const {},
@@ -933,6 +989,14 @@ class BedayaClient {
     final filter = _addPrefix(topic.pattern.filter(params));
     StreamSubscription<RawMessage>? incoming;
     late final StreamController<TopicMessage<T>> controller;
+
+    // The last payload this stream delivered per topic, on connection
+    // [seenOn]. A retained message equal to it is a copy: the broker sends
+    // retained messages again on every subscribe that covers them (when
+    // the client swaps one subscription for another), and the cache below
+    // may already have given it.
+    final lastDelivered = <String, List<int>>{};
+    var seenOn = -1;
 
     // Every stream sees every incoming message, and keeps its own.
     void onMessage(RawMessage raw) {
@@ -950,10 +1014,18 @@ class BedayaClient {
       // (a device removed, for example), not a bad message. Brokers send
       // it to current subscribers with retained = false, so check the
       // topic too.
+      if (seenOn != _connection) {
+        lastDelivered.clear();
+        seenOn = _connection;
+      }
       if (raw.payload.isEmpty && (raw.retained || topic.retained)) {
         _log(BedayaLogLevel.debug, 'cleared ${raw.topic} (empty payload)');
+        lastDelivered.remove(raw.topic);
         onCleared?.call(matched);
         return;
+      }
+      if (raw.retained && _sameBytes(lastDelivered[raw.topic], raw.payload)) {
+        return; // already delivered on this connection
       }
 
       final T value;
@@ -966,6 +1038,7 @@ class BedayaClient {
         _error(DecodeException('Codec failed on ${raw.topic}', e));
         return;
       }
+      lastDelivered[raw.topic] = raw.payload;
       controller.add(
         TopicMessage(
           value,
@@ -985,6 +1058,19 @@ class BedayaClient {
         _listenedStreams.add(controller);
         incoming = _transport.messages.listen(onMessage);
         _addListener(filter, topic.qos);
+        // The retained messages the broker already sent for a filter that
+        // covers this one: it won't send them again for this stream.
+        // (Only while connected: the cache belongs to this connection.)
+        final known = [
+          if (_state is Connected)
+            for (final m in _retained.values)
+              if (topicMatchesFilter(filter, m.topic)) m,
+        ];
+        if (known.isNotEmpty) {
+          scheduleMicrotask(() {
+            if (incoming != null) known.forEach(onMessage);
+          });
+        }
       },
       onCancel: () {
         _listenedStreams.remove(controller);
@@ -1000,20 +1086,63 @@ class BedayaClient {
     return controller.stream;
   }
 
-  /// A stream started listening to [filter]. Subscribes if it is the
-  /// first one (or needs a higher QoS) and we're connected; otherwise
-  /// [_onConnected] does it later.
+  /// A stream started listening to [filter]. Subscribes at the broker if
+  /// no current subscription covers it (or it needs a higher QoS) and
+  /// we're connected; otherwise [_onConnected] does it later.
   void _addListener(String filter, Qos qos) {
-    final subscribeWith = _registry.add(filter, qos);
-    if (subscribeWith != null && _state is Connected) {
-      unawaited(
-        _subscribe(
-          filter,
-          subscribeWith,
-          SubscriptionContext.newListener,
-        ).catchError((Object e) => _reportError('subscribe', filter, e)),
+    _registry.add(filter, qos);
+    if (_state is Connected) {
+      unawaited(_syncBroker(SubscriptionContext.newListener, report: true));
+    }
+  }
+
+  /// Makes the broker's subscriptions match [SubscriptionRegistry.
+  /// brokerFilters]: subscribes what is missing (or needs a higher QoS),
+  /// then unsubscribes what is no longer needed. In that order, on one
+  /// connection, so the broker never has a gap: it handles requests in
+  /// the order they arrive. Completes once the broker has answered every
+  /// new subscription.
+  ///
+  /// With [report], a failed subscribe goes to [errors]; without, it is
+  /// thrown (the restore in [_onConnected] wants to know about a drop).
+  Future<void> _syncBroker(SubscriptionContext context, {bool report = false}) {
+    if (_state is! Connected) return Future.value();
+    final wanted = _registry.brokerFilters(cannotCover: _refused);
+    final answers = <Future<void>>[];
+    for (final MapEntry(key: filter, value: qos) in wanted.entries) {
+      final current = _brokerFilters[filter];
+      if (current != null && current.index >= qos.index) continue;
+      _brokerFilters[filter] = qos;
+      final answer = _subscribe(filter, qos, context);
+      answers.add(
+        report
+            ? answer.catchError(
+                (Object e) => _reportError('subscribe', filter, e),
+              )
+            : answer,
       );
     }
+    final unneeded = [
+      for (final filter in _brokerFilters.keys)
+        if (!wanted.containsKey(filter)) filter,
+    ];
+    for (final filter in unneeded) {
+      _brokerFilters.remove(filter);
+      _confirmations.remove(filter);
+      if (_refused.remove(filter)) continue; // never subscribed
+      _log(BedayaLogLevel.debug, 'unsubscribe $filter');
+      _transport
+          .unsubscribe(filter)
+          .catchError((Object e) => _reportError('unsubscribe', filter, e));
+    }
+    if (unneeded.isNotEmpty) {
+      // Nothing keeps these up to date any more.
+      _retained.removeWhere(
+        (topic, _) =>
+            !_brokerFilters.keys.any((f) => topicMatchesFilter(f, topic)),
+      );
+    }
+    return Future.wait(answers);
   }
 
   /// Subscribes and waits for the broker's answer. A refusal is reported
@@ -1035,6 +1164,12 @@ class BedayaClient {
       await answer;
     } on SubscriptionException catch (e) {
       _error(e);
+      // It can't stand in for the filters under it: subscribe those one
+      // by one (an ACL may allow `bedaya/a1/state` but not `bedaya/+/state`).
+      if (_brokerFilters.containsKey(filter) && _state is Connected) {
+        _refused.add(filter);
+        await _syncBroker(context);
+      }
     }
   }
 
@@ -1051,22 +1186,45 @@ class BedayaClient {
     }
   }
 
-  /// A stream stopped listening to [filter]. Unsubscribes if it was the
-  /// last one.
+  /// A stream stopped listening to [filter]. If it was the last one, the
+  /// broker's subscriptions follow: it unsubscribes, or a narrower filter
+  /// it was covering gets its own subscription.
   void _removeListener(String filter) {
-    final last = _registry.remove(filter);
-    if (last) _confirmations.remove(filter);
-    if (last && _state is Connected) {
-      _log(BedayaLogLevel.debug, 'unsubscribe $filter');
-      _transport
-          .unsubscribe(filter)
-          .catchError((Object e) => _reportError('unsubscribe', filter, e));
+    if (!_registry.remove(filter)) return;
+    if (_state is Connected) {
+      unawaited(_syncBroker(SubscriptionContext.newListener, report: true));
+    }
+  }
+
+  /// Keeps [_retained] up to date with every incoming message.
+  void _rememberRetained(RawMessage m) {
+    if (m.payload.isEmpty) {
+      _retained.remove(m.topic); // cleared
+    } else if (m.retained) {
+      _retained[m.topic] = m;
+    } else if (_retained.containsKey(m.topic)) {
+      // A live update of a retained topic: brokers forward it with
+      // retained = false, but it is now what a new subscriber would get.
+      _retained[m.topic] = RawMessage(
+        m.topic,
+        m.payload,
+        qos: m.qos,
+        retained: true,
+      );
     }
   }
 
   // --------------------------------------------------------------------
   // Helpers
   // --------------------------------------------------------------------
+
+  static bool _sameBytes(List<int>? a, List<int> b) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   void _reportError(String action, String filter, Object error) {
     _error(

@@ -176,12 +176,27 @@ Subscribing (when you call `listen`):
    param would be `+`), then the prefix → `bedaya/a1/telemetry`.
 3. The stream is lazy. Its `onListen`:
    - listens to `MqttTransport.messages` (every incoming message);
-   - `_addListener` → `SubscriptionRegistry.add`. Only the **first**
-     listener of a filter (or a higher QoS) subscribes for real, and only if
-     connected. Otherwise `_onConnected` does it later. A refusal goes to
+   - `_addListener` → `SubscriptionRegistry.add`, then `_syncBroker`. The
+     broker gets `SubscriptionRegistry.brokerFilters`: one subscription per
+     filter, **minus the filters another one covers** (`filterCovers` in
+     `transport/topic_filter.dart`: `bedaya/+/state` covers
+     `bedaya/a1/state`), each at the highest QoS it covers. Why: Mosquitto
+     sends a live message once per matching subscription, and every
+     broker sends retained messages again on each subscribe, so
+     overlapping subscriptions mean copies. `_syncBroker` subscribes what
+     is missing before it unsubscribes what is no longer needed (no gap:
+     the broker handles one connection's requests in order). Only while
+     connected; otherwise `_onConnected` does it later. A refusal goes to
      `client.errors` (context `newListener`), never to the stream: an
      error event on a stream listened to without `onError` would crash a
-     CLI program.
+     CLI program. A refused filter goes into `_refused` and covers
+     nothing, so the filters under it are subscribed one by one.
+   - A covered filter sends no SUBSCRIBE, so the broker sends no retained
+     message for it. `_retained` (filled by `_rememberRetained`, cleared on
+     every connect) keeps what the broker sent; the new stream gets the
+     matching ones from there, in a microtask.
+   - `send()` waits for the SUBACK of whatever covers its ack filter
+     (`_confirmationFor`).
    - Real: `MqttClientTransport.subscribe` completes on the broker's SUBACK
      (`onSubscribed`), throws `SubscriptionException` on a refusal
      (`onSubscribeFail`), and `ConnectionException` if the connection ends
@@ -189,8 +204,9 @@ Subscribing (when you call `listen`):
      completes at once, and one already requested waits for that same
      answer: `mqtt_client` sends no second request for either, so no
      second SUBACK would come.
-4. `cancel()` → `_removeListener` → `SubscriptionRegistry.remove`. The
-   **last** listener unsubscribes.
+4. `cancel()` → `_removeListener` → `SubscriptionRegistry.remove` →
+   `_syncBroker`. When the last listener of a wide filter leaves, the
+   narrower filters it covered get their own subscription.
 
 Receiving (for each message from the broker):
 
@@ -203,6 +219,10 @@ Receiving (for each message from the broker):
    - `TopicPattern.match`: not this topic → ignore. Otherwise it gives the
      params, like `{deviceId: a1}`.
    - Fixed params must match (`deviceId == 'a1'`).
+   - A retained message equal to the last payload this stream delivered
+     on that topic, on this connection, is a copy (from the cache, or a
+     swap of subscriptions): skip it. Live messages are never skipped, so
+     two equal readings both arrive.
    - `topic.codec.decode(payload)`. On failure: skip the message, send a
      `DecodeException` to `client.errors`, keep the stream going.
 3. The stream gets a `TopicMessage` (value + params + topic + retained).

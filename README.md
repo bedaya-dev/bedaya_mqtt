@@ -737,8 +737,14 @@ For Flutter widget tests (`testWidgets`), see
 
 ## Good to know
 
-- A second stream on a topic that is already subscribed does not get the
-  retained message again (brokers send it only on subscribe).
+- Every stream gets each message once, even when filters overlap (for
+  example `client.devices`, which listens to `bedaya/+/state`, and
+  `client.device('lamp').state`). The client never sends the broker
+  overlapping subscriptions, because some brokers (Mosquitto) would send
+  a copy per subscription. A stream that starts later still gets the
+  retained message, from the client's own memory. One side effect: a
+  `SubscriptionException` may name the wider filter, since that is what
+  the broker was asked for.
 - The offline queue lives in memory: it is lost if the app stops. To keep
   it across restarts, implement `MessageQueue` (see above).
 

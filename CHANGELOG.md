@@ -20,6 +20,17 @@ example `thenAnswer((_) async => PublishResult.sent)`).
   with a message. An `OfflinePolicy.drop` topic while offline gives
   `dropped`, which before was visible only in the logger.
 - `forgetDevice` clears the retained state too.
+- **Fixed: messages arrived twice when filters overlapped**, for example
+  with `client.devices` (`bedaya/+/telemetry`) and
+  `client.device('a1').on(BedayaTopics.telemetry)` together. Mosquitto
+  sends one copy per matching subscription (HiveMQ does this for retained
+  messages only). The client now never sends the broker overlapping
+  subscriptions: a filter covered by another is not subscribed on its
+  own, and a stream that starts later gets the retained messages from the
+  client's memory. This also fixes an old limitation: a second stream on a
+  filter that was already subscribed now gets the retained message too.
+  If the broker refuses the wider filter, the narrower ones are
+  subscribed one by one.
 - Examples: the device reports its relay state, the controller shows it,
   and the simulated device prints when telemetry is dropped.
 - **`close()` ends every `subscribe()` stream** (and so
