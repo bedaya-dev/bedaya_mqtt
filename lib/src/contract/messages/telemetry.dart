@@ -13,6 +13,8 @@
 /// // Controller:
 /// client.device('a1').on(BedayaTopics.telemetry).listen((t) {
 ///   final temp = t.number('temp'); // 24.5, or null
+///   final door = t.text('door'); // 'open', or null
+///   final relay = t.flag('relay'); // true/false, or null
 /// });
 /// ```
 ///
@@ -37,6 +39,21 @@ class Telemetry {
   num? number(String name) {
     final value = values[name];
     return value is num ? value : null;
+  }
+
+  /// The reading called [name] as a boolean, or `null` if it is missing or
+  /// not a JSON `true`/`false`. `1`, `0` and `"true"` are not booleans, so
+  /// firmware should send `{"relay": true}`.
+  bool? flag(String name) {
+    final value = values[name];
+    return value is bool ? value : null;
+  }
+
+  /// The reading called [name] as a string, or `null` if it is missing or
+  /// not a string. A number is not turned into a string.
+  String? text(String name) {
+    final value = values[name];
+    return value is String ? value : null;
   }
 
   /// The JSON object for this telemetry: a copy of [values].

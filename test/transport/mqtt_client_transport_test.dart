@@ -1,10 +1,14 @@
 @TestOn('vm')
 library;
 
+import 'dart:io';
+
 import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+import 'package:bedaya_mqtt/src/transport/mqtt_client_transport.dart';
 import 'package:bedaya_mqtt/src/transport/mqtt_transport.dart';
 import 'package:bedaya_mqtt/src/transport/transport_factory.dart';
 import 'package:bedaya_mqtt/src/transport/transport_options.dart';
+import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:test/test.dart';
 
 import '../support/stub_mqtt_server.dart';
@@ -87,5 +91,42 @@ void main() {
     expect(client.connectionState, isA<Connected>());
 
     await client.close();
+  });
+
+  test('a broker that never answers CONNECT: our own message, no inner '
+      'mqtt_client text', () async {
+    // Accepts the TCP connection and then says nothing.
+    final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final sockets = <Socket>[];
+    silent.listen(sockets.add);
+    addTearDown(() async {
+      for (final s in sockets) {
+        s.destroy();
+      }
+      await silent.close();
+    });
+
+    final mqttClient = MqttServerClient.withPort(
+      '127.0.0.1',
+      'silent-test',
+      silent.port,
+      maxConnectionAttempts: 1,
+    )..connectTimeoutPeriod = 1000;
+    final transport = MqttClientTransport(mqttClient);
+
+    final e = await transport.connect().then<Object?>(
+      (_) => null,
+      onError: (Object e) => e,
+    );
+    print('  connect threw: $e');
+    expect(e, isA<ConnectionException>());
+    e as ConnectionException;
+    expect(
+      e.message,
+      'Broker at 127.0.0.1:${silent.port} did not answer CONNECT within 1s',
+    );
+    expect(e.cause, isNull);
+    expect('$e', isNot(contains('mqtt-client')));
+    expect(transport.state, TransportState.disconnected);
   });
 }

@@ -148,6 +148,11 @@ Topics are written without a prefix. The client adds
 | `BedayaTopics.command` | `bedaya/{deviceId}/command` | `Command`: `{"id", "name", "params"}` |
 | `BedayaTopics.commandAck` | `bedaya/{deviceId}/command/ack` | `CommandAck`: `{"id", "ok", "error"?}` |
 
+Read telemetry values with the typed getters: `t.number('temp')`,
+`t.flag('relay')` (a JSON `true`/`false` only, not `1` or `"true"`) and
+`t.text('door')`. Each returns `null` when the reading is missing or of
+another type. `t['name']` gives the raw value.
+
 The full contract for firmware is in
 [`contract/contract.yaml`](contract/contract.yaml).
 
@@ -220,6 +225,17 @@ ClientConfig(
 ```
 
 Use `ReconnectPolicy.never()` to turn it off.
+
+After a few failed attempts the wait reaches `maxDelay`. If the app knows
+the network is back (for example from `connectivity_plus`), skip the wait:
+
+```dart
+Connectivity().onConnectivityChanged.listen((_) => client.reconnectNow());
+```
+
+It runs the attempt the client was waiting for, now, and returns `false`
+when there is nothing to do (connected, already connecting,
+`Disconnected` or `Failed`; call `connect()` for those two).
 
 What `await client.connect()` does when the first attempt fails:
 
@@ -577,31 +593,34 @@ client.devices.changes.listen((all) {
 });
 ```
 
-`client.devices.devices` is the same map right now. The registry listens
-to the status, telemetry and command ack topics of every device, and keeps
-only this per device:
+`client.devices.devices` is the same map right now, and
+`client.devices['a1']` one device. The registry listens to the status,
+telemetry and command ack topics of every device, and keeps this per
+device:
 
 - `online`: from the status topic. Any live telemetry or ack also counts
   as online.
 - `lastSeen`: when the last **live** message arrived. `null` means the
   only thing known is the retained status the broker kept, which may be
   days old.
-
-It does not keep the values. For the readings, subscribe to them as well:
-`client.subscribe(BedayaTopics.telemetry)` gets every device's telemetry,
-with the id in `message.params['deviceId']`.
+- `lastTelemetry`: the last telemetry it sent, so a device list can show
+  each battery from `changes` alone:
+  `d.lastTelemetry?.number('battery')`. `null` until one arrives.
+  Telemetry is not retained, so a device that is offline has none.
 
 **The broker remembers every device id.** The status is retained, so
 every id that ever connected shows up here as an offline device, even one
-you renamed long ago. To remove one, clear its status with an empty
-retained message, for example with Mosquitto's tools:
+you renamed long ago. To remove one:
 
-```sh
-mosquitto_pub -h broker.example.com -t 'bedaya/old-device-id/status' -r -n
+```dart
+await client.forgetDevice('old-device-id');
 ```
 
-Clients started after that don't see the device (until it sends something again). A client that is already
-running keeps it in its map until it restarts.
+It clears the retained status (an empty retained message). Every running
+registry drops the device, and clients that start later don't see it. A
+device that is still running comes back with its next message. It needs a
+connection: it is never queued, because sent late it could erase the
+status of a device that came back meanwhile.
 
 ## Tracing and debugging
 
@@ -632,8 +651,9 @@ through the files, and lists where to look for common problems.
 
 | Where | What |
 |---|---|
-| `connect()` | `ConnectionException`: broker unreachable, or refused (for example `notAuthorized`), or `close()`/`disconnect()` was called before it finished. With `retryFirstConnect`, an unreachable broker throws only after `maxAttempts` (see [Reconnect](#reconnect)) |
+| `connect()` | `ConnectionException`: broker unreachable, silent (`did not answer CONNECT within 5s`), or refused (for example `notAuthorized`), or `close()`/`disconnect()` was called before it finished. With `retryFirstConnect`, an unreachable broker throws only after `maxAttempts` (see [Reconnect](#reconnect)) |
 | `publish()` | `ConnectionException` while offline, for a topic with `OfflinePolicy.fail` or with the queue turned off (`maxQueueSize: 0`). `PublishDeadlineException` when a `deadline` passes. `ArgumentError` for a missing or invalid param |
+| `forgetDevice()` | `ConnectionException` when not connected. `StateError` for the client's own device id |
 | `send()` | `CommandTimeoutException` when the command could not be sent, or no ack arrived, within its timeout (10s by default). The outcome is then unknown, see [Delivery guarantees](#delivery-guarantees). `SubscriptionException` when the broker refuses the ack subscription; the command was then not sent |
 | `client.errors` | `DecodeException` for payloads that don't decode, `MessageDroppedException` when the queue is full, `SubscriptionException` when the broker refuses a subscription (with the filter, the reason, and whether it was the first connect, a reconnect or a new listener) |
 

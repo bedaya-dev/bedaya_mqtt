@@ -267,7 +267,10 @@ class BedayaClient {
     if (_connectCancelled) {
       // disconnect() ran while the transport was connecting. It already
       // set Disconnected; close what just opened, without going online.
-      _log(BedayaLogLevel.info, 'connected, but disconnect() was called');
+      _log(
+        BedayaLogLevel.info,
+        'connected, but the client was closed or disconnected',
+      );
       await _transport.disconnect();
       throw const ConnectionException(_cancelled);
     }
@@ -275,7 +278,7 @@ class BedayaClient {
   }
 
   static const _cancelled =
-      'disconnect() was called before the connect completed';
+      'the client was closed or disconnected before the connect completed';
 
   /// Retries the first connect with the reconnect policy, and waits for
   /// the end: connected, gave up, or disconnect() was called.
@@ -464,6 +467,29 @@ class BedayaClient {
     }
   }
 
+  /// Tries to reconnect right away instead of waiting for the next retry.
+  ///
+  /// Useful when the app knows the network is back (for example from
+  /// `connectivity_plus`): after a few failed attempts the wait reaches
+  /// [ReconnectPolicy.maxDelay], 30 seconds by default.
+  ///
+  /// Only acts while [Reconnecting] and waiting for the next attempt
+  /// (also with [ClientConfig.retryFirstConnect]). It is the same attempt
+  /// the client was waiting for, so [ReconnectPolicy.maxAttempts] counts
+  /// it once. Returns `true` if an attempt started, `false` if there was
+  /// nothing to do: connected, an attempt already connecting,
+  /// [Disconnected] or [Failed] (call [connect] for those).
+  ///
+  /// ```dart
+  /// Connectivity().onConnectivityChanged.listen((_) => client.reconnectNow());
+  /// ```
+  bool reconnectNow() {
+    if (_state is! Reconnecting) return false;
+    final started = _reconnect.retryNow();
+    if (started) _log(BedayaLogLevel.info, 'reconnect now (skipping the wait)');
+    return started;
+  }
+
   /// Disconnects and closes [connectionStates], [errors] and [devices].
   /// The client can't be used after.
   ///
@@ -520,6 +546,49 @@ class BedayaClient {
   DeviceRemote device(String id) {
     _checkDeviceId(id);
     return DeviceRemote(this, id);
+  }
+
+  /// Removes device [id] from the broker's memory: clears its retained
+  /// status with an empty retained message.
+  ///
+  /// The broker keeps the last status of every device id that ever
+  /// connected, so old or renamed ids show up in [devices] as offline
+  /// devices forever. After this, clients that start don't see [id], and
+  /// [devices] removes it in every client that is listening. Telemetry
+  /// is not retained, so there is nothing else to clear.
+  ///
+  /// Meant for a device that is gone. One that is still running comes
+  /// back with its next message, and publishes `online` again on its next
+  /// connect.
+  ///
+  /// Completes when the broker confirms it. Throws a [ConnectionException]
+  /// if not connected (it is never queued: sent late, it could erase the
+  /// status of a device that came back meanwhile), an [ArgumentError] for
+  /// an invalid [id], and a [StateError] if this client is device [id].
+  ///
+  /// ```dart
+  /// await client.forgetDevice('old-fan');
+  /// ```
+  Future<void> forgetDevice(String id) async {
+    _checkDeviceId(id);
+    if (_endpoint?.id == id) {
+      throw StateError('This client is device "$id"; it can\'t forget itself');
+    }
+    if (_state is! Connected) {
+      throw ConnectionException('Not connected; could not forget "$id"');
+    }
+    final status = _addPrefix(
+      BedayaTopics.status.pattern.resolve({'deviceId': id}),
+    );
+    _log(BedayaLogLevel.info, 'forget device "$id" (clear $status)');
+    await _transport.publish(
+      RawMessage(
+        status,
+        const [],
+        qos: BedayaTopics.status.qos,
+        retained: true,
+      ),
+    );
   }
 
   /// Acts as device [id]: publish data and receive commands.
@@ -826,6 +895,14 @@ class BedayaClient {
   Stream<TopicMessage<T>> subscribe<T>(
     Topic<T> topic, {
     Map<String, String> params = const {},
+  }) => _subscribeTopic(topic, params);
+
+  /// [subscribe], plus [onCleared] for a cleared retained topic (empty
+  /// payload), with the params of its topic. See [subscribeWithClears].
+  Stream<TopicMessage<T>> _subscribeTopic<T>(
+    Topic<T> topic,
+    Map<String, String> params, {
+    void Function(Map<String, String> params)? onCleared,
   }) {
     final filter = _addPrefix(topic.pattern.filter(params));
     StreamSubscription<RawMessage>? incoming;
@@ -847,6 +924,7 @@ class BedayaClient {
       // topic too.
       if (raw.payload.isEmpty && (raw.retained || topic.retained)) {
         _log(BedayaLogLevel.debug, 'cleared ${raw.topic} (empty payload)');
+        onCleared?.call(matched);
         return;
       }
 
@@ -1089,6 +1167,15 @@ Future<void> publishAfterSubscribed<T, A>(
   deadline,
   afterSubscribed: client._addPrefix(ackTopic.pattern.filter(params)),
 );
+
+/// `client.subscribe(topic)`, plus [onCleared] when a retained message on
+/// it is cleared (an empty payload), with the params of its topic. The
+/// stream itself skips those, as always. For [DeviceRegistry].
+Stream<TopicMessage<T>> subscribeWithClears<T>(
+  BedayaClient client,
+  Topic<T> topic, {
+  required void Function(Map<String, String> params) onCleared,
+}) => client._subscribeTopic(topic, const {}, onCleared: onCleared);
 
 /// Runs [callback] when [client] is closed, before its streams close.
 void onClientClose(BedayaClient client, Future<void> Function() callback) =>

@@ -228,6 +228,8 @@ Receiving (for each message from the broker):
       The delay is `ReconnectPolicy.delayFor(attempt)`
       (`reconnect/backoff.dart`): exponential, capped, with jitter.
    2. After the delay, `connect()` → `MqttTransport.connect`.
+      `client.reconnectNow()` → `ReconnectManager.retryNow` cancels the
+      waiting timer and runs this same attempt at once.
    3. Fails: `onAttemptFailed`, then the next attempt (or `onGaveUp` →
       `Failed` after `maxAttempts`).
    4. Works: `onReconnected` → `_onConnected` (Flow 1, step 4):
@@ -297,12 +299,21 @@ devices (`+` for `deviceId`). For each message it updates a `DeviceInfo`:
   online.
 - `lastSeen`: the time a **live** message arrived. A retained status
   (maybe old) leaves it unchanged.
+- `lastTelemetry`: the last telemetry value; status and ack updates keep
+  it.
+
+A cleared status (empty retained payload) is skipped by `subscribe`, as
+always, but the registry subscribes through `subscribeWithClears` (a
+hidden hook in `bedaya_client.dart`), whose `onCleared` removes the
+device. `client.forgetDevice(id)` sends that empty retained message
+straight to the transport (never queued), and the broker passes it to
+every subscriber.
 
 ## Where to look when…
 
 | Symptom | Look at |
 |---|---|
-| `connect()` fails | The trace's `connect failed (...)` line, and `ConnectionException.cause`. TLS problems show a `HandshakeException`. |
+| `connect()` fails | The trace's `connect failed (...)` line, and `ConnectionException.cause`. TLS problems show a `HandshakeException`. `did not answer CONNECT within 5s` means the socket opened but no CONNACK came (`MqttClientTransport.connect`). |
 | Messages don't arrive | Trace `subscribe ...` and `received ...` lines. Same `topicPrefix` on both sides? `mosquitto_sub -t '#' -v` shows what the broker really gets. |
 | A stream gets nothing, but the data is there | `client.errors`: a `DecodeException` means the payload doesn't fit the topic's type. |
 | Status stays `online` after a device died | The broker waits 1.5 × `keepAlive` before sending the will. |

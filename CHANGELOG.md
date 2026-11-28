@@ -1,5 +1,22 @@
 ## Unreleased
 
+- **`client.reconnectNow()`**: skip the wait and retry at once, for when
+  the app knows the network is back. Same attempt, counted once toward
+  `maxAttempts`.
+- **`client.forgetDevice(id)`**: clears a device's retained status, so old
+  or renamed ids stop showing up in `client.devices`.
+  `DeviceRegistry` now **removes a device when its status is cleared**
+  (before, a cleared status was skipped and the device stayed listed).
+- **`DeviceInfo.lastTelemetry`**: the registry keeps each device's last
+  telemetry, so a device list doesn't need its own subscription.
+- **`Telemetry.flag(name)` and `Telemetry.text(name)`**, next to
+  `number(name)`.
+- **Clearer `ConnectionException` messages.** A broker that opens the
+  socket but never answers CONNECT gives `Broker at host:port did not
+  answer CONNECT within 5s`, instead of mqtt_client's "maximum allowed
+  connection attempts ({1}) were exceeded". A `connect()` cancelled by
+  `close()` or `disconnect()` says `the client was closed or disconnected
+  before the connect completed` (it named only `disconnect()`).
 - **`close()` completes under a fake clock** (`fakeAsync`, Flutter's
   `testWidgets`). It used to hang forever there, so a screen that closes
   its client in `dispose` couldn't be tested cleanly. The cause: it awaited

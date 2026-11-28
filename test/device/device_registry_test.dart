@@ -114,6 +114,94 @@ void main() {
     expect(snapshots.last.keys, unorderedEquals(['a1', 'a2']));
   });
 
+  test(
+    'keeps the last telemetry, also across status and ack updates',
+    () async {
+      final registry = DeviceRegistry(controller, clock: () => now);
+      await pumpEventQueue();
+      final device = deviceClient('a1', MemoryTransport(broker));
+      final me = device.asDevice('a1');
+      await device.connect();
+      await pumpEventQueue();
+      expect(registry['a1']!.lastTelemetry, isNull, reason: 'none yet');
+
+      await me.publish(
+        BedayaTopics.telemetry,
+        const Telemetry({'battery': 87}),
+      );
+      await me.publish(
+        BedayaTopics.telemetry,
+        const Telemetry({'battery': 86}),
+      );
+      await pumpEventQueue();
+      print('  ${registry['a1']}');
+      expect(registry['a1']!.lastTelemetry?.number('battery'), 86);
+
+      await device.disconnect(); // a status update
+      await pumpEventQueue();
+      print('  after disconnect: ${registry['a1']}');
+      expect(registry['a1']!.online, isFalse);
+      expect(registry['a1']!.lastTelemetry?.number('battery'), 86);
+    },
+  );
+
+  group('forgetDevice', () {
+    test('clears the retained status; registries drop the device, with no '
+        'error', () async {
+      final old = deviceClient('old-fan', MemoryTransport(broker));
+      await old.connect();
+      await old.close(); // its "offline" stays retained on the broker
+      final registry = controller.devices;
+      final errors = <BedayaException>[];
+      controller.errors.listen(errors.add);
+      await pumpEventQueue();
+      print(
+        '  before: ${registry.devices.keys}, '
+        'retained: ${broker.retained.keys}',
+      );
+      expect(registry['old-fan']?.online, isFalse);
+
+      await controller.forgetDevice('old-fan');
+      await pumpEventQueue();
+      print(
+        '  after: ${registry.devices.keys}, '
+        'retained: ${broker.retained.keys}',
+      );
+      expect(registry['old-fan'], isNull);
+      expect(broker.retained, isNot(contains('bedaya/old-fan/status')));
+      expect(errors, isEmpty);
+
+      // A client that starts now never hears of it.
+      final fresh = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(broker),
+      );
+      final freshRegistry = fresh.devices;
+      await fresh.connect();
+      await pumpEventQueue();
+      expect(freshRegistry.devices, isEmpty);
+      await fresh.close();
+    });
+
+    test(
+      'throws when offline, for its own id, and for an invalid id',
+      () async {
+        final me = deviceClient('a1', MemoryTransport(broker));
+        await me.connect();
+        expect(() => me.forgetDevice('a1'), throwsStateError);
+        expect(() => controller.forgetDevice('a/b'), throwsArgumentError);
+
+        await controller.disconnect();
+        await expectLater(
+          controller.forgetDevice('a1'),
+          throwsA(isA<ConnectionException>()),
+        );
+        expect(broker.retained, contains('bedaya/a1/status'));
+        await me.close();
+      },
+    );
+  });
+
   test('client.devices returns one shared registry', () {
     expect(controller.devices, same(controller.devices));
   });

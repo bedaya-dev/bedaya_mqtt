@@ -139,6 +139,33 @@ void main() {
         expect(ack.ok, isTrue);
       });
 
+      test('forgetDevice: the registry drops the device, a new client never '
+          'sees it, no error', () async {
+        final old = make();
+        old.asDevice('old-fan');
+        await within(old.connect());
+        await old.disconnect(); // "offline" stays retained
+
+        final controller = make();
+        final errors = <BedayaException>[];
+        controller.errors.listen(errors.add);
+        final registry = controller.devices;
+        await within(controller.connect());
+        await until(() => registry['old-fan'] != null);
+        print('  before: ${registry.devices.values}');
+
+        await within(controller.forgetDevice('old-fan'));
+        await until(() => registry['old-fan'] == null);
+        expect(errors, isEmpty);
+
+        final fresh = make();
+        final freshRegistry = fresh.devices;
+        await within(fresh.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  a new client sees: ${freshRegistry.devices.keys}');
+        expect(freshRegistry.devices, isEmpty);
+      });
+
       test('login: right password connects, wrong one is refused', () async {
         final good = make(
           port: authPort,

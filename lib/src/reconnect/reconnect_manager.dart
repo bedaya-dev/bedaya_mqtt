@@ -92,6 +92,22 @@ class ReconnectManager {
     _timer = null;
   }
 
+  /// Runs the waiting attempt now instead of after its delay, for example
+  /// because the app knows the network is back.
+  ///
+  /// It is the same attempt (same number, counted once toward
+  /// [ReconnectPolicy.maxAttempts]); if it fails, the next delay is the
+  /// one the policy gives for the next attempt. Returns `false`, and does
+  /// nothing, if no attempt is waiting: not running, or an attempt is
+  /// already connecting.
+  bool retryNow() {
+    final timer = _timer;
+    if (!_running || timer == null) return false;
+    timer.cancel();
+    unawaited(_try());
+    return true;
+  }
+
   void _scheduleNext() {
     _attempt++;
     final max = policy.maxAttempts;
