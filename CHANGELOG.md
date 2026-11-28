@@ -8,6 +8,15 @@
   zone's microtasks. Same fix for cancelling a `subscribe()` stream, which
   under a fake clock never unsubscribed, and for `await sub.cancel()` on
   that stream.
+- README: a new **Using in Flutter** section (Android and macOS network
+  permissions, a screen with `initState`/`dispose`, widget tests with
+  `testWidgets`), a **Shutting down** section (`close()` vs
+  `disconnect()`), what `await connect()` does with `retryFirstConnect`,
+  the `connectionState` getter, which dropped messages are reported on
+  `client.errors`, and what `client.devices` keeps (and that the broker
+  remembers every device id).
+- Doc comment of `close()` corrected: it closes `connectionStates`,
+  `errors` and `devices`, not the streams from `subscribe`.
 
 ## 0.2.2
 

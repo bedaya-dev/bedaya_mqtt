@@ -221,8 +221,8 @@ class BedayaClient {
   ///   Throws a [ConnectionException] if [ReconnectPolicy.maxAttempts]
   ///   runs out.
   ///
-  /// If [disconnect] is called before this completes, the attempt is
-  /// cancelled: the client stays disconnected and this throws a
+  /// If [disconnect] or [close] is called before this completes, the
+  /// attempt is cancelled: the client stays disconnected and this throws a
   /// [ConnectionException].
   ///
   /// Calling it again while a connect is in progress returns the same
@@ -464,7 +464,11 @@ class BedayaClient {
     }
   }
 
-  /// Disconnects and closes every stream. The client can't be used after.
+  /// Disconnects and closes [connectionStates], [errors] and [devices].
+  /// The client can't be used after.
+  ///
+  /// Streams from [subscribe], `device(...)` and `commands` stop getting
+  /// messages but are not closed: cancel your subscriptions to them.
   Future<void> close() async {
     for (final callback in _closeCallbacks) {
       await callback();

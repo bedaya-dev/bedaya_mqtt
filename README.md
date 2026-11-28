@@ -32,6 +32,9 @@ and adds the parts every IoT app ends up writing by hand:
 dart pub add bedaya_mqtt
 ```
 
+In a Flutter app, also read [Using in Flutter](#using-in-flutter): the app
+needs network permissions, and release builds fail without them.
+
 ## Quick start
 
 These snippets use `broker.hivemq.com`, a free public broker that **everyone
@@ -191,6 +194,13 @@ client.connectionStates.listen((state) {
 });
 ```
 
+`connectionStates` only sends changes. For the state right now (for
+example the first value of a widget), read `client.connectionState`:
+
+```dart
+if (client.connectionState is Connected) print('online now');
+```
+
 ## Reconnect
 
 On by default: about 1s, 2s, 4s, 8s, 16s, then every 30s, ±20%, forever.
@@ -210,6 +220,40 @@ ClientConfig(
 ```
 
 Use `ReconnectPolicy.never()` to turn it off.
+
+What `await client.connect()` does when the first attempt fails:
+
+| `retryFirstConnect` | `await connect()` |
+|---|---|
+| `false` (default) | Throws `ConnectionException` at once. |
+| `true` | Keeps retrying (`Reconnecting` states) and completes only once connected. With the default policy (no `maxAttempts`) that can take **forever**. After `maxAttempts` failed attempts it throws `ConnectionException` with the last attempt's cause, and the state is `Failed`. |
+
+In both cases, `close()` or `disconnect()` while it waits makes it throw
+`ConnectionException`, and the state is `Disconnected`. In an app, don't
+block on it: start `connect()` without `await`, catch the error, and show
+`connectionStates` (see [Using in Flutter](#using-in-flutter)).
+
+## Shutting down
+
+```dart
+await client.close();
+```
+
+`close()` disconnects and closes `connectionStates`, `errors` and
+`client.devices`. The client can't be used after it. Call it when you are
+done: at the end of a script, or in a widget's `dispose`. Streams from
+`subscribe`, `device(...)` and `commands` stop getting messages but are
+not closed, so cancel your subscriptions to them yourself (an `await for`
+over one of them doesn't end on `close()`).
+
+`disconnect()` only closes the connection. Streams stay open, the offline
+queue keeps its messages, and a later `connect()` brings everything back.
+Use it to go offline for a while, for example while the app is in the
+background.
+
+In the device role both publish `offline` before closing. A client that
+never shuts down cleanly (the app is killed) is reported offline by the
+broker through the Last Will.
 
 ## Delivery guarantees
 
@@ -291,8 +335,15 @@ ClientConfig(
 )
 ```
 
-A dropped message is reported on `client.errors` as a
-`MessageDroppedException`. The default queue lives in memory. To keep
+What is reported when a message is thrown away:
+
+| Why | Reported |
+|---|---|
+| The queue is full (the oldest message goes) | On `client.errors`, as a `MessageDroppedException` |
+| Older than `queueTtl` | Not reported; it is skipped when the queue is sent |
+| An `OfflinePolicy.drop` topic while offline | Not reported; `publish` completes normally. Only the [logger](#tracing-and-debugging) shows it (`[debug] offline: dropped ...`) |
+
+The default queue lives in memory. To keep
 messages across app restarts, implement `MessageQueue` and pass it as
 `BedayaClient(config, queue: myQueue)`.
 
@@ -372,6 +423,150 @@ The browser checks the certificate itself, so custom certificates are not
 supported on the web. On native platforms, set `useWebSocket: true` to use
 WebSocket instead of TCP.
 
+## Using in Flutter
+
+### Platform setup
+
+The app needs network access, or it can't reach the broker:
+
+- **Android**: add the permission to `android/app/src/main/AndroidManifest.xml`:
+
+  ```xml
+  <uses-permission android:name="android.permission.INTERNET"/>
+  ```
+
+  Debug builds work without it (Flutter adds it to the debug manifest
+  only), so a missing permission shows up only in the **release** build.
+- **macOS**: add this to both `macos/Runner/DebugProfile.entitlements` and
+  `macos/Runner/Release.entitlements`:
+
+  ```xml
+  <key>com.apple.security.network.client</key>
+  <true/>
+  ```
+
+- **Web**: use the broker's WebSocket port, see [Web](#web).
+
+### A screen with a client
+
+```dart
+import 'dart:async';
+
+import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+import 'package:flutter/material.dart';
+
+class FanScreen extends StatefulWidget {
+  const FanScreen({super.key, required this.client});
+
+  /// Passed in, so a test can give the screen a client on a MemoryBroker.
+  final BedayaClient client;
+
+  @override
+  State<FanScreen> createState() => _FanScreenState();
+}
+
+class _FanScreenState extends State<FanScreen> {
+  BedayaClient get client => widget.client;
+
+  // Made once, not in build(): a new stream on every build would
+  // subscribe again each time, and could miss messages.
+  late final Stream<Telemetry> telemetry = client
+      .device('living-room-fan')
+      .on(BedayaTopics.telemetry);
+
+  StreamSubscription<MqttConnectionState>? _states;
+  late MqttConnectionState _state;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _state = client.connectionState;
+    _states = client.connectionStates.listen((s) => setState(() => _state = s));
+    // Not awaited: with retryFirstConnect it may wait a long time.
+    client.connect().catchError((Object e) {
+      if (mounted) setState(() => _error = '$e');
+    });
+  }
+
+  @override
+  void dispose() {
+    _states?.cancel();
+    client.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(_error ?? (_state is Connected ? 'connected' : 'not connected')),
+        StreamBuilder(
+          stream: telemetry,
+          builder: (context, snap) =>
+              Text('temp: ${snap.data?.number('temp') ?? '-'}'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+The screen owns the client it gets: it closes it in `dispose`. Create the
+client once (in `main`, or in the state of the widget that opens this
+screen), not in a `build` method.
+
+### Widget tests
+
+`testWidgets` runs on a fake clock. With the in-memory broker from
+[Testing your code](#testing-your-code), this is what works:
+
+- `await` client calls (`connect`, `publish`, `send`, `close`) directly.
+- After something that should show up in a widget, or a retained message
+  the broker delivers, call `await tester.pump(Duration.zero)`. A plain
+  `tester.pump()` runs no timers, and the new value may only show one frame
+  later.
+- Close every client at the end. A client that is reconnecting (after
+  `transport.drop()` or `broker.stop()`) has a timer waiting, and the test
+  fails with "A Timer is still pending".
+
+```dart
+import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+import 'package:bedaya_mqtt/testing.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('shows the fan temperature', (tester) async {
+    final broker = MemoryBroker();
+
+    // The other side: a fake fan on the same in-memory broker.
+    final fanClient = BedayaClient(
+      ClientConfig(host: 'memory'),
+      transport: MemoryTransport(broker),
+    );
+    final fan = fanClient.asDevice('living-room-fan');
+    await fanClient.connect();
+
+    // The screen gets its client from the test.
+    final client = BedayaClient(
+      ClientConfig(host: 'memory'),
+      transport: MemoryTransport(broker),
+    );
+    await tester.pumpWidget(MaterialApp(home: FanScreen(client: client)));
+    await tester.pump(Duration.zero); // the screen's connect() finishes
+    expect(find.text('connected'), findsOneWidget);
+
+    await fan.publish(BedayaTopics.telemetry, Telemetry({'temp': 24.5}));
+    await tester.pump(Duration.zero); // the message reaches the widget
+    expect(find.text('temp: 24.5'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox()); // dispose() closes `client`
+    await fanClient.close();
+  });
+}
+```
+
 ## All devices at once
 
 ```dart
@@ -381,6 +576,32 @@ client.devices.changes.listen((all) {
   }
 });
 ```
+
+`client.devices.devices` is the same map right now. The registry listens
+to the status, telemetry and command ack topics of every device, and keeps
+only this per device:
+
+- `online`: from the status topic. Any live telemetry or ack also counts
+  as online.
+- `lastSeen`: when the last **live** message arrived. `null` means the
+  only thing known is the retained status the broker kept, which may be
+  days old.
+
+It does not keep the values. For the readings, subscribe to them as well:
+`client.subscribe(BedayaTopics.telemetry)` gets every device's telemetry,
+with the id in `message.params['deviceId']`.
+
+**The broker remembers every device id.** The status is retained, so
+every id that ever connected shows up here as an offline device, even one
+you renamed long ago. To remove one, clear its status with an empty
+retained message, for example with Mosquitto's tools:
+
+```sh
+mosquitto_pub -h broker.example.com -t 'bedaya/old-device-id/status' -r -n
+```
+
+Clients started after that don't see the device (until it sends something again). A client that is already
+running keeps it in its map until it restarts.
 
 ## Tracing and debugging
 
@@ -411,7 +632,7 @@ through the files, and lists where to look for common problems.
 
 | Where | What |
 |---|---|
-| `connect()` | `ConnectionException`: broker unreachable, or refused (for example `notAuthorized`), or `disconnect()` was called before it finished |
+| `connect()` | `ConnectionException`: broker unreachable, or refused (for example `notAuthorized`), or `close()`/`disconnect()` was called before it finished. With `retryFirstConnect`, an unreachable broker throws only after `maxAttempts` (see [Reconnect](#reconnect)) |
 | `publish()` | `ConnectionException` while offline, for a topic with `OfflinePolicy.fail` or with the queue turned off (`maxQueueSize: 0`). `PublishDeadlineException` when a `deadline` passes. `ArgumentError` for a missing or invalid param |
 | `send()` | `CommandTimeoutException` when the command could not be sent, or no ack arrived, within its timeout (10s by default). The outcome is then unknown, see [Delivery guarantees](#delivery-guarantees). `SubscriptionException` when the broker refuses the ack subscription; the command was then not sent |
 | `client.errors` | `DecodeException` for payloads that don't decode, `MessageDroppedException` when the queue is full, `SubscriptionException` when the broker refuses a subscription (with the filter, the reason, and whether it was the first connect, a reconnect or a new listener) |
@@ -444,6 +665,9 @@ deviceTransport.drop(); // the device loses its network (Last Will sent)
 broker.stop();          // the broker goes down for everyone
 broker.start();
 ```
+
+For Flutter widget tests (`testWidgets`), see
+[Widget tests](#widget-tests).
 
 ## Good to know
 
