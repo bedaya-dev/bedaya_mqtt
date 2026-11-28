@@ -472,8 +472,9 @@ class BedayaClient {
     _closeCallbacks.clear();
     await _devices?.close();
     await disconnect();
-    await _traceIncoming?.cancel();
-    await _transportStates.cancel();
+    // Not awaited: see cancelNow.
+    cancelNow(_traceIncoming);
+    cancelNow(_transportStates);
     await _states.close();
     await _errors.close();
   }
@@ -870,9 +871,12 @@ class BedayaClient {
         incoming = _transport.messages.listen(onMessage);
         _addListener(filter, topic.qos);
       },
-      onCancel: () async {
-        await incoming?.cancel();
+      onCancel: () {
+        cancelNow(incoming);
         _removeListener(filter);
+        // A future of our own zone, so a caller can await its cancel()
+        // under a fake clock (see cancelNow).
+        return Future<void>.value();
       },
     );
     return controller.stream;
@@ -1085,3 +1089,15 @@ Future<void> publishAfterSubscribed<T, A>(
 /// Runs [callback] when [client] is closed, before its streams close.
 void onClientClose(BedayaClient client, Future<void> Function() callback) =>
     client._closeCallbacks.add(callback);
+
+/// Cancels [subscription] without waiting for it. For subscriptions whose
+/// cancel has nothing to wait for (every one inside this package).
+///
+/// Never `await` such a cancel: with nothing to clean up, `cancel()`
+/// returns a future the SDK made once in the root zone, and its `await`
+/// resumes through the root zone's microtask queue. Under a fake clock
+/// (`fakeAsync`, Flutter's `testWidgets`) that queue is not run, so the
+/// `await` never resumes and `close()` never completed.
+void cancelNow(StreamSubscription<Object?>? subscription) {
+  unawaited(subscription?.cancel());
+}

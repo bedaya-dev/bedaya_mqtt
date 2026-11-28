@@ -1,3 +1,14 @@
+## Unreleased
+
+- **`close()` completes under a fake clock** (`fakeAsync`, Flutter's
+  `testWidgets`). It used to hang forever there, so a screen that closes
+  its client in `dispose` couldn't be tested cleanly. The cause: it awaited
+  `StreamSubscription.cancel()`, which returns a future from the root zone
+  when there is nothing to clean up, and a fake clock never runs the root
+  zone's microtasks. Same fix for cancelling a `subscribe()` stream, which
+  under a fake clock never unsubscribed, and for `await sub.cancel()` on
+  that stream.
+
 ## 0.2.2
 
 - **Clearing a retained topic is no longer an error.** An empty payload on

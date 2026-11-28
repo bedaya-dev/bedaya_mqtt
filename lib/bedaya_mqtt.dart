@@ -35,7 +35,7 @@
 library;
 
 export 'src/client/bedaya_client.dart'
-    hide onClientClose, publishAfterSubscribed;
+    hide cancelNow, onClientClose, publishAfterSubscribed;
 export 'src/client/bedaya_log.dart';
 export 'src/client/client_config.dart';
 export 'src/client/mqtt_connection_state.dart';

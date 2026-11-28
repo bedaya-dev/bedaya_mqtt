@@ -138,7 +138,7 @@ class _AckListener {
       onClientClose(client, () async {
         _all[client] = null;
         for (final listener in created.values) {
-          await listener._acks.cancel();
+          cancelNow(listener._acks);
         }
       });
     }

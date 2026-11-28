@@ -67,9 +67,7 @@ class DeviceRegistry {
 
   /// Stops listening.
   Future<void> close() async {
-    for (final s in _subscriptions) {
-      await s.cancel();
-    }
+    _subscriptions.forEach(cancelNow);
     await _changes.close();
   }
 
