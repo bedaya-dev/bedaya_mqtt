@@ -5,6 +5,7 @@ import '../client/topic_message.dart';
 import '../contract/bedaya_topics.dart';
 import '../contract/messages/command.dart';
 import '../contract/messages/command_ack.dart';
+import '../contract/messages/device_state.dart';
 import '../contract/messages/device_status.dart';
 import '../errors.dart';
 import '../topic/topic.dart';
@@ -15,6 +16,7 @@ import '../topic/topic.dart';
 /// final deviceRemote = client.device('device1');
 /// deviceRemote.status.listen((s) => print(s.online));
 /// deviceRemote.on(BedayaTopics.telemetry).listen((t) => print(t['temp']));
+/// deviceRemote.state.listen((s) => print('relay: ${s.flag('relay')}'));
 /// final ack = await deviceRemote.send(Command.relay(on: true));
 /// ```
 ///
@@ -43,6 +45,12 @@ class DeviceRemote {
   /// Online and offline updates. The current status arrives first, because
   /// the status topic is retained.
   Stream<DeviceStatus> get status => on(BedayaTopics.status);
+
+  /// What the device reports it is right now, like `{"relay": true}`. The
+  /// last known state arrives first, because the state topic is retained,
+  /// even while the device is offline. Show this, not the last command you
+  /// sent: a command can time out, and a device can change by itself.
+  Stream<DeviceState> get state => on(BedayaTopics.state);
 
   /// Sends [command] and waits for the device's ack.
   ///

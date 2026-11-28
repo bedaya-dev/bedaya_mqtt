@@ -58,9 +58,11 @@ await client.connect();
 final fanRemote = client.device('living-room-fan');
 fanRemote.status.listen((s) => print(s.online ? 'online' : 'offline'));
 fanRemote.on(BedayaTopics.telemetry).listen((t) => print('temp: ${t['temp']}'));
+// What the fan says it is. Show this, not the last command you sent.
+fanRemote.state.listen((s) => print('relay: ${s.flag('relay')}'));
 
 final ack = await fanRemote.send(Command.relay(on: true));
-print(ack.ok ? 'fan is on' : 'failed: ${ack.error}');
+print(ack.ok ? 'command done' : 'failed: ${ack.error}');
 ```
 
 ### Device: publish data and answer commands
@@ -75,13 +77,18 @@ final client = BedayaClient(
 final fan = client.asDevice('living-room-fan');
 await client.connect();
 
-fan.commands.listen((command) {
+var relayOn = false;
+// Report the state once after connecting, and after every change.
+await fan.reportState(DeviceState({'relay': relayOn}));
+
+fan.commands.listen((command) async {
   if (command.name == 'relay') {
-    final on = command.params['on'] as bool;
+    relayOn = command.params['on'] as bool;
     // ... switch the relay ...
-    fan.ack(command);
+    await fan.reportState(DeviceState({'relay': relayOn}));
+    await fan.ack(command);
   } else {
-    fan.ack(command, error: 'unknown command');
+    await fan.ack(command, error: 'unknown command');
   }
 });
 
@@ -132,6 +139,11 @@ two terminals.
   silently drops its messages**, so the client can't tell; the stream just
   gets nothing. If a stream stays silent, check the broker's ACL and its
   log first.
+- **Showing the last command instead of the state.** A command can time
+  out and still have worked, or never arrive; a device can be switched by
+  hand or restart. Show what the device reports (`device(id).state` or
+  `client.devices[id]?.state`), not what you last sent. See
+  [Device state](#device-state).
 - **One client acting as several devices.** A client can be only one
   device (`asDevice`), because the Last Will is per connection. A gateway
   for several boards needs one client per board.
@@ -145,13 +157,38 @@ Topics are written without a prefix. The client adds
 |---|---|---|
 | `BedayaTopics.telemetry` | `bedaya/{deviceId}/telemetry` | `Telemetry`: any readings, like `{"temp": 24.5}` |
 | `BedayaTopics.status` | `bedaya/{deviceId}/status` | `DeviceStatus`: `{"online": true}`, retained |
+| `BedayaTopics.state` | `bedaya/{deviceId}/state` | `DeviceState`: what the device is, like `{"relay": true}`, retained |
 | `BedayaTopics.command` | `bedaya/{deviceId}/command` | `Command`: `{"id", "name", "params"}` |
 | `BedayaTopics.commandAck` | `bedaya/{deviceId}/command/ack` | `CommandAck`: `{"id", "ok", "error"?}` |
 
-Read telemetry values with the typed getters: `t.number('temp')`,
-`t.flag('relay')` (a JSON `true`/`false` only, not `1` or `"true"`) and
-`t.text('door')`. Each returns `null` when the reading is missing or of
-another type. `t['name']` gives the raw value.
+Read `Telemetry` and `DeviceState` values with the typed getters:
+`number('temp')`, `flag('relay')` (a JSON `true`/`false` only, not `1` or
+`"true"`) and `text('door')`. Each returns `null` when the value is
+missing or of another type. `t['name']` gives the raw value.
+
+### Device state
+
+Telemetry is for readings that change by themselves (temperature,
+battery). **State** is what the device *is* until something changes it:
+its relay, its mode. Every Bedaya board reports `relay` there.
+
+- **The device is the source of truth.** It reports its whole state with
+  `reportState` once after connecting and after every change, including
+  one made by a command (before the ack). Each report replaces the last
+  one.
+- **The controller shows the reported state**, not the command it sent.
+  A command says what you *want*; the state says what *is*.
+- **It is retained**, so a controller that starts while the device is
+  offline still learns the last known state (check `online` to know if
+  it is current). While offline, the device queues its state, so the
+  broker gets the newest one after the reconnect.
+
+```dart
+// Controller: a switch that follows the device.
+client.device('lamp').state.listen((s) => showSwitch(s.flag('relay')));
+await client.device('lamp').send(Command.relay(on: true));
+// The switch moves when the lamp reports {"relay": true}, not before.
+```
 
 The full contract for firmware is in
 [`contract/contract.yaml`](contract/contract.yaml).
@@ -274,12 +311,18 @@ broker through the Last Will.
 ## Delivery guarantees
 
 What `await client.publish(...)` means, and what happens when the network
-goes away:
+goes away. `publish` returns a `PublishResult` (`sent`, `queued` or
+`dropped`), which you may ignore:
+
+```dart
+final result = await me.publish(BedayaTopics.telemetry, reading);
+if (result == PublishResult.dropped) log('offline: reading not sent');
+```
 
 | | QoS 0, `drop` topics (`BedayaTopics.telemetry`) | QoS 1, `queue` topics (default for `Topic.json`, acks) |
 |---|---|---|
-| Connected | Completes once sent. | Completes when the **broker confirms** it (PUBACK). |
-| Offline | **Dropped**: a reading replayed later would look current. | Goes into the offline queue; sent after the reconnect. |
+| Connected | `sent` once sent. | `sent` when the **broker confirms** it (PUBACK). |
+| Offline | `dropped`: a reading replayed later would look current. | `queued`: sent after the reconnect. |
 | Connection drops before the broker confirms | May be lost. | Goes back into the offline queue and is **sent again** after the reconnect. |
 | Arrives | At most once. | **At least once** while it stays in the queue: possibly twice. |
 
@@ -323,8 +366,8 @@ While not connected, what `publish` does depends on the topic's
 
 | Policy | While offline | Used by |
 |---|---|---|
-| `queue` (default) | Kept, and sent in order after the next connect (after resubscribing), waiting for the broker's confirmation of each QoS 1 or 2 message | `commandAck`, your own topics |
-| `drop` | Thrown away; `publish` completes normally | `telemetry`, `status` |
+| `queue` (default) | Kept (`PublishResult.queued`), and sent in order after the next connect (after resubscribing), waiting for the broker's confirmation of each QoS 1 or 2 message | `commandAck`, `state`, your own topics |
+| `drop` | Thrown away; `publish` returns `PublishResult.dropped` | `telemetry`, `status` |
 | `fail` | `publish` throws `ConnectionException` | `command` |
 
 Telemetry is dropped because a reading replayed after a reconnect looks
@@ -357,7 +400,7 @@ What is reported when a message is thrown away:
 |---|---|
 | The queue is full (the oldest message goes) | On `client.errors`, as a `MessageDroppedException` |
 | Older than `queueTtl` | Not reported; it is skipped when the queue is sent |
-| An `OfflinePolicy.drop` topic while offline | Not reported; `publish` completes normally. Only the [logger](#tracing-and-debugging) shows it (`[debug] offline: dropped ...`) |
+| An `OfflinePolicy.drop` topic while offline | `publish` returns `PublishResult.dropped`; not reported on `client.errors` |
 
 The default queue lives in memory. To keep
 messages across app restarts, implement `MessageQueue` and pass it as
@@ -607,6 +650,9 @@ device:
   each battery from `changes` alone:
   `d.lastTelemetry?.number('battery')`. `null` until one arrives.
   Telemetry is not retained, so a device that is offline has none.
+- `state`: what it last reported it is (`d.state?.flag('relay')`).
+  Retained, so it is known right after connecting, also for an offline
+  device. See [Device state](#device-state).
 
 **The broker remembers every device id.** The status is retained, so
 every id that ever connected shows up here as an offline device, even one
@@ -616,7 +662,7 @@ you renamed long ago. To remove one:
 await client.forgetDevice('old-device-id');
 ```
 
-It clears the retained status (an empty retained message). Every running
+It clears the retained status and state (empty retained messages). Every running
 registry drops the device, and clients that start later don't see it. A
 device that is still running comes back with its next message. It needs a
 connection: it is never queued, because sent late it could erase the

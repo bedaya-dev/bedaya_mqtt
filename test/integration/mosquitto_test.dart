@@ -139,6 +139,35 @@ void main() {
         expect(ack.ok, isTrue);
       });
 
+      test('state: a controller that starts while the device is offline '
+          'learns the last state; forgetDevice clears it', () async {
+        final lamp = make();
+        final me = lamp.asDevice('lamp');
+        await within(lamp.connect());
+        expect(
+          await within(me.reportState(const DeviceState({'relay': true}))),
+          PublishResult.sent,
+        );
+        await lamp.disconnect(); // offline; the state stays retained
+
+        final controller = make();
+        final registry = controller.devices;
+        await within(controller.connect());
+        await until(() => registry['lamp']?.state != null);
+        print('  ${registry['lamp']}');
+        expect(registry['lamp']!.online, isFalse);
+        expect(registry['lamp']!.state!.flag('relay'), isTrue);
+
+        await within(controller.forgetDevice('lamp'));
+        await until(() => registry['lamp'] == null);
+        final fresh = make();
+        final freshRegistry = fresh.devices;
+        await within(fresh.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  after forget, a new client sees: ${freshRegistry.devices}');
+        expect(freshRegistry.devices, isEmpty);
+      });
+
       test('forgetDevice: the registry drops the device, a new client never '
           'sees it, no error', () async {
         final old = make();

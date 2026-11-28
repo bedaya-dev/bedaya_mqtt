@@ -134,10 +134,10 @@ docker exec -it bedaya-mosquitto mosquitto_sub -t '#' -v
    and "online" sent, but not the queue), then publish and wait for the
    broker's confirmation (step 3), all within the deadline. If the
    deadline passes first, throw `PublishDeadlineException`; the message is
-   never sent again.
+   never sent again. Returns `PublishResult.sent`.
 3. If `Connected` and nothing older is waiting (queue empty, not
    `_draining`; only checked for `queue` topics):
-   `MqttTransport.publish(rawMessage)`.
+   `MqttTransport.publish(rawMessage)`, then return `PublishResult.sent`.
    - Real: `MqttClientTransport.publish` hands it to
      `mqtt_client.publishMessage`, which returns a message id at once.
      QoS 0: done. QoS 1/2: a `Completer` goes into `_pendingAcks[id]`, and
@@ -149,9 +149,10 @@ docker exec -it bedaya-mosquitto mosquitto_sub -t '#' -v
      unconfirmed messages when a clean session ends, so this is the only
      place they can be saved.
 4. Otherwise (offline, older messages waiting, or step 3 threw because the
-   connection ended), the topic's `OfflinePolicy` decides: `drop` returns,
-   `fail` throws `ConnectionException`, `queue` puts it at the end of the
-   queue (`MessageQueue.enqueue`). The trace says which case it was. If
+   connection ended), the topic's `OfflinePolicy` decides: `drop` returns
+   `PublishResult.dropped`, `fail` throws `ConnectionException`, `queue`
+   puts it at the end of the queue (`MessageQueue.enqueue`) and returns
+   `PublishResult.queued`. The trace says which case it was. If
    the queue was full, the oldest message is dropped and a
    `MessageDroppedException` goes to `client.errors`. With the queue off
    (`maxQueueSize: 0`), throw `ConnectionException`.
@@ -282,9 +283,12 @@ Controller: `await client.device('a1').send(Command.relay(on: true))`
    connection, and if the deadline passes first it throws
    `CommandTimeoutException`. A command that timed out is never sent
    later.
-3. Device side: `DeviceEndpoint.commands` delivers it; the app calls
+3. Device side: `DeviceEndpoint.commands` delivers it; the app switches,
+   calls `me.reportState(DeviceState({'relay': true}))` → publishes on
+   `bedaya/a1/state` (retained, queued while offline), then
    `me.ack(command)` → publishes `{"id": <same id>, "ok": true}` on the ack
-   topic.
+   topic. The controller shows the state (`DeviceRemote.state`,
+   `DeviceInfo.state`), not the command it sent.
 4. `DeviceRemote.send` gets an ack with the same id → returns it. No ack
    before the deadline → `CommandTimeoutException`. Either way it stops
    waiting for that id; the ack subscription stays for the next command.
@@ -292,7 +296,7 @@ Controller: `await client.device('a1').send(Command.relay(on: true))`
 ## Flow 7: all devices (DeviceRegistry)
 
 `client.devices` creates one `DeviceRegistry` (`device/device_registry.dart`)
-that listens to the status, telemetry and command ack topics of **all**
+that listens to the status, state, telemetry and command ack topics of **all**
 devices (`+` for `deviceId`). For each message it updates a `DeviceInfo`:
 
 - `online`: from the status payload; any live telemetry or ack also means
@@ -301,12 +305,15 @@ devices (`+` for `deviceId`). For each message it updates a `DeviceInfo`:
   (maybe old) leaves it unchanged.
 - `lastTelemetry`: the last telemetry value; status and ack updates keep
   it.
+- `state`: the last reported `DeviceState` (retained, so known for an
+  offline device too). A cleared state (empty payload) sets it to `null`,
+  through `subscribeWithClears` like the status.
 
 A cleared status (empty retained payload) is skipped by `subscribe`, as
 always, but the registry subscribes through `subscribeWithClears` (a
 hidden hook in `bedaya_client.dart`), whose `onCleared` removes the
-device. `client.forgetDevice(id)` sends that empty retained message
-straight to the transport (never queued), and the broker passes it to
+device. `client.forgetDevice(id)` sends empty retained messages on the
+state and then the status topic, straight to the transport (never queued), and the broker passes it to
 every subscriber.
 
 ## Where to look when…

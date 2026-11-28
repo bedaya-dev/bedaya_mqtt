@@ -1,5 +1,27 @@
-## Unreleased
+## 0.3.0
 
+**Breaking:** `BedayaClient.publish`, `DeviceEndpoint.publish` and
+`DeviceEndpoint.ack` now return `Future<PublishResult>` instead of
+`Future<void>`. Code that awaits or ignores the result keeps working. Code
+that implements or mocks these methods must return a `PublishResult` (for
+example `thenAnswer((_) async => PublishResult.sent)`).
+
+- **Device state, a new topic in the contract:** `{prefix}/{deviceId}/state`,
+  QoS 1, retained, a flat object like `{"relay": true}` (`DeviceState`,
+  `BedayaTopics.state`). The device is the source of truth: it reports its
+  whole state with `me.reportState(...)` after connecting and after every
+  change, including one made by a command (before the ack). Controllers
+  read `client.device(id).state` or `DeviceInfo.state`. It is retained, so
+  a controller that starts while the device is offline still learns the
+  last known state. Firmware: every board reports `relay` there after
+  switching (see `contract/contract.yaml`). `relay` is no longer in the
+  telemetry example.
+- **`PublishResult`** (`sent`, `queued`, `dropped`): what `publish` did
+  with a message. An `OfflinePolicy.drop` topic while offline gives
+  `dropped`, which before was visible only in the logger.
+- `forgetDevice` clears the retained state too.
+- Examples: the device reports its relay state, the controller shows it,
+  and the simulated device prints when telemetry is dropped.
 - **`close()` ends every `subscribe()` stream** (and so
   `device(...).on(...)`, `device(...).status` and `commands`): their
   listeners get `done`. Before, they stayed open and silent, so an

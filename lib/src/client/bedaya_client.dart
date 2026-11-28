@@ -22,6 +22,7 @@ import '../transport/transport_options.dart';
 import 'bedaya_log.dart';
 import 'client_config.dart';
 import 'mqtt_connection_state.dart';
+import 'publish_result.dart';
 import 'topic_message.dart';
 
 /// The entry point: connects to an MQTT broker, and sends and receives
@@ -565,7 +566,7 @@ class BedayaClient {
   }
 
   /// Removes device [id] from the broker's memory: clears its retained
-  /// status with an empty retained message.
+  /// state and status with empty retained messages.
   ///
   /// The broker keeps the last status of every device id that ever
   /// connected, so old or renamed ids show up in [devices] as offline
@@ -593,18 +594,18 @@ class BedayaClient {
     if (_state is! Connected) {
       throw ConnectionException('Not connected; could not forget "$id"');
     }
-    final status = _addPrefix(
-      BedayaTopics.status.pattern.resolve({'deviceId': id}),
-    );
-    _log(BedayaLogLevel.info, 'forget device "$id" (clear $status)');
-    await _transport.publish(
-      RawMessage(
-        status,
-        const [],
-        qos: BedayaTopics.status.qos,
-        retained: true,
-      ),
-    );
+    _log(BedayaLogLevel.info, 'forget device "$id"');
+    // State first: once the status is gone, the device is gone.
+    for (final topic in [BedayaTopics.state, BedayaTopics.status]) {
+      await _transport.publish(
+        RawMessage(
+          _addPrefix(topic.pattern.resolve({'deviceId': id})),
+          const [],
+          qos: topic.qos,
+          retained: true,
+        ),
+      );
+    }
   }
 
   /// Acts as device [id]: publish data and receive commands.
@@ -654,19 +655,22 @@ class BedayaClient {
   /// ); // → bedaya/a1/telemetry
   /// ```
   ///
-  /// When connected, the future completes once the broker has the
-  /// message: right away for QoS 0, and when the broker confirms it for
-  /// QoS 1 and 2.
+  /// Returns what happened to the message, as a [PublishResult]. You may
+  /// ignore it.
+  ///
+  /// When connected, the future completes with [PublishResult.sent] once
+  /// the broker has the message: right away for QoS 0, and when the
+  /// broker confirms it for QoS 1 and 2.
   ///
   /// While offline, or if the connection drops before the broker confirms
   /// the message, [Topic.offline] decides:
   /// - [OfflinePolicy.queue] (the default): the message goes into the
   ///   offline queue and is sent again after the next connect (so it may
-  ///   arrive twice, which QoS 1 allows). The future completes once it is
-  ///   queued. If the queue is full, its oldest message is dropped and
-  ///   reported on [errors].
-  /// - [OfflinePolicy.drop]: the message is thrown away and the future
-  ///   completes normally.
+  ///   arrive twice, which QoS 1 allows). Completes with
+  ///   [PublishResult.queued] once it is queued. If the queue is full, its
+  ///   oldest message is dropped and reported on [errors].
+  /// - [OfflinePolicy.drop]: the message is thrown away; completes with
+  ///   [PublishResult.dropped].
   /// - [OfflinePolicy.fail]: throws a [ConnectionException].
   ///
   /// Messages of `queue` topics leave in the order they were published:
@@ -675,21 +679,25 @@ class BedayaClient {
   /// wait behind the queue.
   ///
   /// With a [deadline], the message is never queued, whatever the policy:
-  /// if offline, it waits for the connection until [deadline]; if the
-  /// broker has not confirmed it by then, it throws a
+  /// if offline, it waits for the connection until [deadline], and
+  /// completes with [PublishResult.sent]; if the broker has not confirmed
+  /// it by then, it throws a
   /// [PublishDeadlineException]. It is never sent after the deadline.
   /// `DeviceRemote.send` uses this for commands.
   ///
   /// Throws an [ArgumentError] if a param is missing or invalid, and a
   /// [ConnectionException] if offline with the queue turned off.
-  Future<void> publish<T>(
+  Future<PublishResult> publish<T>(
     Topic<T> topic,
     T value, {
     Map<String, String> params = const {},
     DateTime? deadline,
   }) async {
     final message = _encode(topic, value, params);
-    if (deadline != null) return _publishBefore(message, deadline);
+    if (deadline != null) {
+      await _publishBefore(message, deadline);
+      return PublishResult.sent;
+    }
 
     final queue = _queue;
     // Only queued topics keep their order behind older queued messages.
@@ -705,7 +713,7 @@ class BedayaClient {
           'publish ${message.topic} ${_preview(message.payload)}',
         );
         await _transport.publish(message);
-        return;
+        return PublishResult.sent;
       } on ConnectionException {
         // The connection dropped before the broker confirmed it. Handle it
         // as offline, below.
@@ -716,7 +724,7 @@ class BedayaClient {
     switch (topic.offline) {
       case OfflinePolicy.drop:
         _log(BedayaLogLevel.debug, 'offline: dropped ${message.topic}');
-        return;
+        return PublishResult.dropped;
       case OfflinePolicy.fail:
         throw ConnectionException(
           'Not connected; ${message.topic} is not queued (OfflinePolicy.fail)',
@@ -761,6 +769,7 @@ class BedayaClient {
         ),
       );
     }
+    return PublishResult.queued;
   }
 
   /// Publishes [message] straight to the transport, never to the queue,

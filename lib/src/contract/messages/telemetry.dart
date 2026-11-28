@@ -43,7 +43,7 @@ class Telemetry {
 
   /// The reading called [name] as a boolean, or `null` if it is missing or
   /// not a JSON `true`/`false`. `1`, `0` and `"true"` are not booleans, so
-  /// firmware should send `{"relay": true}`.
+  /// firmware should send `{"door_open": true}`.
   bool? flag(String name) {
     final value = values[name];
     return value is bool ? value : null;

@@ -2,6 +2,7 @@ import '../topic/topic.dart';
 import '../transport/qos.dart';
 import 'messages/command.dart';
 import 'messages/command_ack.dart';
+import 'messages/device_state.dart';
 import 'messages/device_status.dart';
 import 'messages/telemetry.dart';
 
@@ -31,6 +32,18 @@ abstract final class BedayaTopics {
     toJson: (s) => s.toJson(),
     retained: true,
     offline: OfflinePolicy.drop,
+  );
+
+  /// What a device is right now, like `{"relay": true}`, as the device
+  /// reports it. Retained, so a new controller learns the last known
+  /// state even while the device is offline. QoS 1, and queued while
+  /// offline ([OfflinePolicy.queue]): the newest state must reach the
+  /// broker, since the retained one would otherwise stay stale.
+  static final Topic<DeviceState> state = Topic.json(
+    '{deviceId}/state',
+    fromJson: DeviceState.fromJson,
+    toJson: (s) => s.toJson(),
+    retained: true,
   );
 
   /// Commands from a controller to a device. Never queued

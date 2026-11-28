@@ -145,6 +145,68 @@ void main() {
     },
   );
 
+  group('state', () {
+    test('a controller that starts while the device is offline still gets '
+        'its last state', () async {
+      final device = deviceClient('lamp', MemoryTransport(broker));
+      final me = device.asDevice('lamp');
+      await device.connect();
+      await me.reportState(const DeviceState({'relay': true}));
+      await device.close(); // offline now
+
+      final fresh = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(broker),
+      );
+      final registry = fresh.devices;
+      final fromRemote = <DeviceState>[];
+      fresh.device('lamp').state.listen(fromRemote.add);
+      await fresh.connect();
+      await pumpEventQueue();
+      print('  ${registry['lamp']}');
+      print('  device(lamp).state: $fromRemote');
+      expect(registry['lamp']!.online, isFalse);
+      expect(registry['lamp']!.state?.flag('relay'), isTrue);
+      expect(registry['lamp']!.lastSeen, isNull, reason: 'only retained');
+      // Not `single`: the registry's `+/state` and this `lamp/state` are
+      // two subscriptions, and the broker sends a retained message on each.
+      expect(fromRemote, isNotEmpty);
+      expect(fromRemote.every((s) => s.flag('relay') == true), isTrue);
+      await fresh.close();
+    });
+
+    test('a live state means online and updates lastSeen; telemetry and '
+        'status keep it', () async {
+      final registry = DeviceRegistry(controller, clock: () => now);
+      await pumpEventQueue();
+      final device = deviceClient('lamp', MemoryTransport(broker));
+      final me = device.asDevice('lamp');
+      await device.connect();
+      await me.reportState(const DeviceState({'relay': false}));
+      await me.publish(BedayaTopics.telemetry, const Telemetry({'lux': 3}));
+      await device.disconnect();
+      await pumpEventQueue();
+      print('  ${registry['lamp']}');
+      expect(registry['lamp']!.state?.flag('relay'), isFalse);
+      expect(registry['lamp']!.lastTelemetry?.number('lux'), 3);
+      expect(registry['lamp']!.online, isFalse);
+    });
+
+    test('forgetDevice clears the state too', () async {
+      final device = deviceClient('lamp', MemoryTransport(broker));
+      final me = device.asDevice('lamp');
+      await device.connect();
+      await me.reportState(const DeviceState({'relay': true}));
+      await device.close();
+      expect(broker.retained.keys, contains('bedaya/lamp/state'));
+
+      await controller.forgetDevice('lamp');
+      await pumpEventQueue();
+      print('  retained after forget: ${broker.retained.keys}');
+      expect(broker.retained, isEmpty);
+    });
+  });
+
   group('forgetDevice', () {
     test('clears the retained status; registries drop the device, with no '
         'error', () async {
