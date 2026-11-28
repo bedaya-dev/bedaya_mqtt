@@ -1,5 +1,10 @@
 ## Unreleased
 
+- **`close()` ends every `subscribe()` stream** (and so
+  `device(...).on(...)`, `device(...).status` and `commands`): their
+  listeners get `done`. Before, they stayed open and silent, so an
+  `await for` over one never ended. A stream listened to after `close()`
+  ends at once. `disconnect()` still leaves them open.
 - **`client.reconnectNow()`**: skip the wait and retry at once, for when
   the app knows the network is back. Same attempt, counted once toward
   `maxAttempts`.
@@ -32,8 +37,6 @@
   the `connectionState` getter, which dropped messages are reported on
   `client.errors`, and what `client.devices` keeps (and that the broker
   remembers every device id).
-- Doc comment of `close()` corrected: it closes `connectionStates`,
-  `errors` and `devices`, not the streams from `subscribe`.
 
 ## 0.2.2
 

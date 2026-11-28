@@ -163,4 +163,23 @@ void main() {
       expect(async.pendingTimers, isEmpty);
     });
   });
+
+  test('close() ends a subscribe stream under a fake clock', () {
+    fakeAsync((async) {
+      final client = BedayaClient(
+        ClientConfig(host: 'memory'),
+        transport: MemoryTransport(MemoryBroker()),
+      );
+      var ended = false;
+      client
+          .subscribe(BedayaTopics.telemetry)
+          .listen((_) {}, onDone: () => ended = true);
+      pumpUntilDone(async, client.connect());
+      pumpUntilDone(async, client.close());
+      async.flushMicrotasks();
+      print('stream ended: $ended');
+      expect(ended, isTrue);
+      expect(async.pendingTimers, isEmpty);
+    });
+  });
 }

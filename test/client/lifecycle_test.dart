@@ -94,6 +94,8 @@ const fast = ReconnectPolicy(
 );
 
 void main() {
+  closeEndsStreams();
+
   late MemoryBroker broker;
   late GatedTransport transport;
   late BedayaClient client;
@@ -410,5 +412,121 @@ void main() {
         reason: 'a drop is not a refusal',
       );
     });
+  });
+}
+
+void closeEndsStreams() {
+  group('close() ends the subscribe streams', () {
+    test('listeners get done; await for ends; derived streams too', () async {
+      final broker = MemoryBroker();
+      final transport = MemoryTransport(broker);
+      final client = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: transport,
+      );
+      await client.connect();
+
+      final done = <String>[];
+      client
+          .subscribe(BedayaTopics.telemetry)
+          .listen((_) {}, onDone: () => done.add('subscribe'));
+      client
+          .device('a1')
+          .status
+          .listen((_) {}, onDone: () => done.add('device.status'));
+      final forLoop = () async {
+        await for (final _ in client.device('a1').on(BedayaTopics.telemetry)) {}
+        done.add('await for');
+      }();
+      await pumpEventQueue();
+      expect(transport.subscriptions, isNotEmpty);
+
+      await client.close();
+      await forLoop.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+      print('  done: $done');
+      expect(
+        done,
+        unorderedEquals(['subscribe', 'device.status', 'await for']),
+      );
+    });
+
+    test('commands (device role) ends too', () async {
+      final client = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(MemoryBroker()),
+      );
+      final me = client.asDevice('a1');
+      var ended = false;
+      me.commands.listen((_) {}, onDone: () => ended = true);
+      await client.connect();
+
+      await client.close();
+      await pumpEventQueue();
+      expect(ended, isTrue);
+    });
+
+    test('a stream made before close() but listened after ends at once; a '
+        'cancelled one is left alone', () async {
+      final client = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(MemoryBroker()),
+      );
+      await client.connect();
+      final later = client.subscribe(BedayaTopics.telemetry);
+      final cancelled = client
+          .subscribe(BedayaTopics.status)
+          .listen((_) {}, onDone: () => fail('cancelled before close'));
+      await pumpEventQueue();
+      await cancelled.cancel();
+
+      await client.close();
+      final events = await later.toList().timeout(const Duration(seconds: 2));
+      print('  listened after close: $events');
+      expect(events, isEmpty);
+      final after = await client
+          .subscribe(BedayaTopics.telemetry)
+          .toList()
+          .timeout(const Duration(seconds: 2));
+      expect(after, isEmpty);
+    });
+
+    test(
+      'disconnect() leaves them open, and they work again after connect',
+      () async {
+        final broker = MemoryBroker();
+        final client = BedayaClient(
+          const ClientConfig(host: 'memory'),
+          transport: MemoryTransport(broker),
+        );
+        final got = <Object>[];
+        var ended = false;
+        client
+            .subscribe(BedayaTopics.telemetry)
+            .listen((m) => got.add(m.value['t']!), onDone: () => ended = true);
+        await client.connect();
+        await client.disconnect();
+        await pumpEventQueue();
+        expect(ended, isFalse);
+
+        await client.connect();
+        final other = BedayaClient(
+          const ClientConfig(host: 'memory'),
+          transport: MemoryTransport(broker),
+        );
+        await other.connect();
+        await other.publish(
+          BedayaTopics.telemetry,
+          const Telemetry({'t': 1}),
+          params: {'deviceId': 'a1'},
+        );
+        await pumpEventQueue();
+        expect(got, [1]);
+        await other.close();
+        await client.close();
+        await pumpEventQueue();
+        expect(ended, isTrue);
+      },
+    );
   });
 }

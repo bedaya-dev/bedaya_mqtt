@@ -255,12 +255,12 @@ block on it: start `connect()` without `await`, catch the error, and show
 await client.close();
 ```
 
-`close()` disconnects and closes `connectionStates`, `errors` and
-`client.devices`. The client can't be used after it. Call it when you are
-done: at the end of a script, or in a widget's `dispose`. Streams from
-`subscribe`, `device(...)` and `commands` stop getting messages but are
-not closed, so cancel your subscriptions to them yourself (an `await for`
-over one of them doesn't end on `close()`).
+`close()` disconnects and closes every stream of the client:
+`connectionStates`, `errors`, `client.devices`, and every stream from
+`subscribe`, `device(...)` and `commands`. Their listeners get `done`, so
+an `await for` over one of them ends. The client can't be used after it.
+Call it when you are done: at the end of a script, or in a widget's
+`dispose`.
 
 `disconnect()` only closes the connection. Streams stay open, the offline
 queue keeps its messages, and a later `connect()` brings everything back.

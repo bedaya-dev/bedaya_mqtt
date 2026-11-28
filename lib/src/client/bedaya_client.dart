@@ -152,6 +152,13 @@ class BedayaClient {
   /// wait here for their ack subscription ([_publishBefore]).
   final Map<String, Future<void>> _confirmations = {};
 
+  /// Every [subscribe] stream that is being listened to; [close] ends
+  /// them. A stream leaves this set when it is cancelled.
+  final Set<StreamController<Object?>> _listenedStreams = {};
+
+  /// Set by [close]. A [subscribe] stream listened to after it ends at once.
+  bool _closed = false;
+
   /// Run by [close], for state other parts keep per client (see
   /// [onClientClose]).
   final List<Future<void> Function()> _closeCallbacks = [];
@@ -490,18 +497,27 @@ class BedayaClient {
     return started;
   }
 
-  /// Disconnects and closes [connectionStates], [errors] and [devices].
-  /// The client can't be used after.
-  ///
-  /// Streams from [subscribe], `device(...)` and `commands` stop getting
-  /// messages but are not closed: cancel your subscriptions to them.
+  /// Disconnects and closes every stream of this client: [connectionStates],
+  /// [errors], [devices], and every stream from [subscribe] (so also
+  /// `device(...).on(...)`, `device(...).status` and `commands`). Their
+  /// listeners get `done`, so an `await for` over one of them ends. The
+  /// client can't be used after; a [subscribe] stream listened to after
+  /// this ends at once.
   Future<void> close() async {
+    _closed = true;
     for (final callback in _closeCallbacks) {
       await callback();
     }
     _closeCallbacks.clear();
     await _devices?.close();
     await disconnect();
+    // Listeners get `done`; each stream's onCancel then stops listening to
+    // the transport. Not awaited: a single-subscription controller's
+    // close() completes only once its listener has taken the done event.
+    for (final stream in [..._listenedStreams]) {
+      unawaited(stream.close());
+    }
+    _listenedStreams.clear();
     // Not awaited: see cancelNow.
     cancelNow(_traceIncoming);
     cancelNow(_transportStates);
@@ -882,7 +898,8 @@ class BedayaClient {
   /// ```
   ///
   /// The subscription starts when the stream is listened to (even before
-  /// [connect]) and ends when it is cancelled. Messages that fail to
+  /// [connect]) and ends when it is cancelled. [close] ends the stream
+  /// (`done`); [disconnect] doesn't, it only pauses the messages. Messages that fail to
   /// decode are skipped and reported on [errors]. An empty payload on a
   /// retained topic means the retained message was cleared: it is skipped
   /// without an error.
@@ -910,6 +927,8 @@ class BedayaClient {
 
     // Every stream sees every incoming message, and keeps its own.
     void onMessage(RawMessage raw) {
+      // Closed by close(), before its onCancel stopped this listener.
+      if (controller.isClosed) return;
       final local = _removePrefix(raw.topic);
       if (local == null) return;
       final matched = topic.pattern.match(local);
@@ -950,11 +969,19 @@ class BedayaClient {
 
     controller = StreamController(
       onListen: () {
+        if (_closed) {
+          unawaited(controller.close());
+          return;
+        }
+        _listenedStreams.add(controller);
         incoming = _transport.messages.listen(onMessage);
         _addListener(filter, topic.qos);
       },
       onCancel: () {
+        _listenedStreams.remove(controller);
+        if (incoming == null) return Future<void>.value(); // never started
         cancelNow(incoming);
+        incoming = null;
         _removeListener(filter);
         // A future of our own zone, so a caller can await its cancel()
         // under a fake clock (see cancelNow).
