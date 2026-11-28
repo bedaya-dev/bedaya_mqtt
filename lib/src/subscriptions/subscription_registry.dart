@@ -1,11 +1,12 @@
 import '../transport/qos.dart';
+import '../transport/topic_filter.dart';
 
-/// Remembers which filters are subscribed, and how many listeners each has.
+/// Remembers which filters are listened to, and how many listeners each
+/// has.
 ///
-/// Several streams can listen to the same filter. The transport should
-/// subscribe once, when the first listener comes, and unsubscribe when the
-/// last one leaves. After a reconnect, [filters] says what to subscribe to
-/// again.
+/// Several streams can listen to the same filter. [brokerFilters] says
+/// what the broker must be subscribed to for all of them: one subscription
+/// per filter, minus the filters another one covers.
 class SubscriptionRegistry {
   final Map<String, _Entry> _entries = {};
 
@@ -13,6 +14,38 @@ class SubscriptionRegistry {
   Map<String, Qos> get filters => {
     for (final MapEntry(:key, :value) in _entries.entries) key: value.qos,
   };
+
+  /// What to subscribe to at the broker so every listener gets its
+  /// messages exactly once: [filters] without the ones another filter
+  /// covers (see [filterCovers]), each with the highest QoS of the filters
+  /// it covers.
+  ///
+  /// Overlapping subscriptions would make some brokers (Mosquitto) send a
+  /// message once per matching subscription, and every broker sends a
+  /// retained message again on each subscribe.
+  ///
+  /// [cannotCover] are filters the broker refused: they can't stand in for
+  /// the filters under them, which are then subscribed one by one.
+  Map<String, Qos> brokerFilters({Set<String> cannotCover = const {}}) {
+    bool covers(String wide, String narrow) =>
+        wide != narrow &&
+        !cannotCover.contains(wide) &&
+        filterCovers(wide, narrow);
+
+    final result = <String, Qos>{
+      for (final MapEntry(key: filter, value: e) in _entries.entries)
+        if (!_entries.keys.any((other) => covers(other, filter))) filter: e.qos,
+    };
+    for (final MapEntry(key: filter, value: e) in _entries.entries) {
+      if (result.containsKey(filter)) continue;
+      for (final wide in result.keys.toList()) {
+        if (covers(wide, filter) && e.qos.index > result[wide]!.index) {
+          result[wide] = e.qos;
+        }
+      }
+    }
+    return result;
+  }
 
   /// Adds a listener for [filter].
   ///

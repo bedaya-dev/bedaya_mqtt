@@ -32,7 +32,7 @@ topics:
     payload:
       type: object
       additionalProperties: true
-    example: {"temp": 24.5, "humidity": 41, "relay": false}
+    example: {"temp": 24.5, "humidity": 41}
 
   status:
     pattern: "{prefix}/{deviceId}/status"
@@ -51,6 +51,27 @@ topics:
       properties:
         online: {type: boolean}
     example: {"online": true}
+
+  state:
+    pattern: "{prefix}/{deviceId}/state"
+    direction: device -> controller
+    qos: 1
+    retained: true
+    description: >-
+      What the device is right now, as it reports it (its relay, its mode):
+      values that stay the same until something changes them. The device
+      is the source of truth. It publishes its whole state (not only what
+      changed) after every change, including one made by a command (before
+      the ack), and once after every connect. Retained, so a controller
+      that starts while the device is offline still learns the last known
+      state. Readings that change by themselves (temperature, battery) go
+      in telemetry instead. An empty retained message clears it.
+    payload:
+      type: object
+      additionalProperties: true
+      properties:
+        relay: {type: boolean, description: "Every Bedaya board reports it"}
+    example: {"relay": true}
 
   command:
     pattern: "{prefix}/{deviceId}/command"
@@ -94,6 +115,10 @@ commands:
     params:
       on: {type: boolean}
     example: {"id": "9f1c2a7b04de8361", "name": "relay", "params": {"on": true}}
+    reports: >-
+      After switching, the board publishes its state with "relay" set to
+      the real position ({"relay": true}), then the ack. If it can't
+      switch, it acks with ok=false and leaves the state as it is.
 
 # Connection settings boards should use.
 connection:

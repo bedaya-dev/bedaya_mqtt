@@ -25,6 +25,27 @@ void main() {
       expect(t.number('missing'), isNull);
     });
 
+    test('flag() returns only JSON booleans', () {
+      const t = Telemetry({'relay': true, 'one': 1, 'word': 'true'});
+      for (final name in ['relay', 'one', 'word', 'missing']) {
+        print("  flag('$name') → ${t.flag(name)}");
+      }
+      expect(t.flag('relay'), isTrue);
+      expect(t.flag('one'), isNull);
+      expect(t.flag('word'), isNull);
+      expect(t.flag('missing'), isNull);
+    });
+
+    test('text() returns only strings', () {
+      const t = Telemetry({'door': 'open', 'temp': 24.5});
+      for (final name in ['door', 'temp', 'missing']) {
+        print("  text('$name') → ${t.text(name)}");
+      }
+      expect(t.text('door'), 'open');
+      expect(t.text('temp'), isNull);
+      expect(t.text('missing'), isNull);
+    });
+
     test('toJson returns a copy', () {
       final values = <String, Object?>{'temp': 1};
       final json = Telemetry(values).toJson()..['temp'] = 2;

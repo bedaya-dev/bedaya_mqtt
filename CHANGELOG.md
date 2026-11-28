@@ -1,3 +1,76 @@
+## 0.3.0
+
+**Breaking:** `BedayaClient.publish`, `DeviceEndpoint.publish` and
+`DeviceEndpoint.ack` now return `Future<PublishResult>` instead of
+`Future<void>`. Code that awaits or ignores the result keeps working. Code
+that implements or mocks these methods must return a `PublishResult` (for
+example `thenAnswer((_) async => PublishResult.sent)`).
+
+- **Device state, a new topic in the contract:** `{prefix}/{deviceId}/state`,
+  QoS 1, retained, a flat object like `{"relay": true}` (`DeviceState`,
+  `BedayaTopics.state`). The device is the source of truth: it reports its
+  whole state with `me.reportState(...)` after connecting and after every
+  change, including one made by a command (before the ack). Controllers
+  read `client.device(id).state` or `DeviceInfo.state`. It is retained, so
+  a controller that starts while the device is offline still learns the
+  last known state. Firmware: every board reports `relay` there after
+  switching (see `contract/contract.yaml`). `relay` is no longer in the
+  telemetry example.
+- **`PublishResult`** (`sent`, `queued`, `dropped`): what `publish` did
+  with a message. An `OfflinePolicy.drop` topic while offline gives
+  `dropped`, which before was visible only in the logger.
+- `forgetDevice` clears the retained state too.
+- **Fixed: messages arrived twice when filters overlapped**, for example
+  with `client.devices` (`bedaya/+/telemetry`) and
+  `client.device('a1').on(BedayaTopics.telemetry)` together. Mosquitto
+  sends one copy per matching subscription (HiveMQ does this for retained
+  messages only). The client now never sends the broker overlapping
+  subscriptions: a filter covered by another is not subscribed on its
+  own, and a stream that starts later gets the retained messages from the
+  client's memory. This also fixes an old limitation: a second stream on a
+  filter that was already subscribed now gets the retained message too.
+  If the broker refuses the wider filter, the narrower ones are
+  subscribed one by one.
+- Examples: the device reports its relay state, the controller shows it,
+  and the simulated device prints when telemetry is dropped.
+- **`close()` ends every `subscribe()` stream** (and so
+  `device(...).on(...)`, `device(...).status` and `commands`): their
+  listeners get `done`. Before, they stayed open and silent, so an
+  `await for` over one never ended. A stream listened to after `close()`
+  ends at once. `disconnect()` still leaves them open.
+- **`client.reconnectNow()`**: skip the wait and retry at once, for when
+  the app knows the network is back. Same attempt, counted once toward
+  `maxAttempts`.
+- **`client.forgetDevice(id)`**: clears a device's retained status, so old
+  or renamed ids stop showing up in `client.devices`.
+  `DeviceRegistry` now **removes a device when its status is cleared**
+  (before, a cleared status was skipped and the device stayed listed).
+- **`DeviceInfo.lastTelemetry`**: the registry keeps each device's last
+  telemetry, so a device list doesn't need its own subscription.
+- **`Telemetry.flag(name)` and `Telemetry.text(name)`**, next to
+  `number(name)`.
+- **Clearer `ConnectionException` messages.** A broker that opens the
+  socket but never answers CONNECT gives `Broker at host:port did not
+  answer CONNECT within 5s`, instead of mqtt_client's "maximum allowed
+  connection attempts ({1}) were exceeded". A `connect()` cancelled by
+  `close()` or `disconnect()` says `the client was closed or disconnected
+  before the connect completed` (it named only `disconnect()`).
+- **`close()` completes under a fake clock** (`fakeAsync`, Flutter's
+  `testWidgets`). It used to hang forever there, so a screen that closes
+  its client in `dispose` couldn't be tested cleanly. The cause: it awaited
+  `StreamSubscription.cancel()`, which returns a future from the root zone
+  when there is nothing to clean up, and a fake clock never runs the root
+  zone's microtasks. Same fix for cancelling a `subscribe()` stream, which
+  under a fake clock never unsubscribed, and for `await sub.cancel()` on
+  that stream.
+- README: a new **Using in Flutter** section (Android and macOS network
+  permissions, a screen with `initState`/`dispose`, widget tests with
+  `testWidgets`), a **Shutting down** section (`close()` vs
+  `disconnect()`), what `await connect()` does with `retryFirstConnect`,
+  the `connectionState` getter, which dropped messages are reported on
+  `client.errors`, and what `client.devices` keeps (and that the broker
+  remembers every device id).
+
 ## 0.2.2
 
 - **Clearing a retained topic is no longer an error.** An empty payload on

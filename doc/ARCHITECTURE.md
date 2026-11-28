@@ -134,10 +134,10 @@ docker exec -it bedaya-mosquitto mosquitto_sub -t '#' -v
    and "online" sent, but not the queue), then publish and wait for the
    broker's confirmation (step 3), all within the deadline. If the
    deadline passes first, throw `PublishDeadlineException`; the message is
-   never sent again.
+   never sent again. Returns `PublishResult.sent`.
 3. If `Connected` and nothing older is waiting (queue empty, not
    `_draining`; only checked for `queue` topics):
-   `MqttTransport.publish(rawMessage)`.
+   `MqttTransport.publish(rawMessage)`, then return `PublishResult.sent`.
    - Real: `MqttClientTransport.publish` hands it to
      `mqtt_client.publishMessage`, which returns a message id at once.
      QoS 0: done. QoS 1/2: a `Completer` goes into `_pendingAcks[id]`, and
@@ -149,9 +149,10 @@ docker exec -it bedaya-mosquitto mosquitto_sub -t '#' -v
      unconfirmed messages when a clean session ends, so this is the only
      place they can be saved.
 4. Otherwise (offline, older messages waiting, or step 3 threw because the
-   connection ended), the topic's `OfflinePolicy` decides: `drop` returns,
-   `fail` throws `ConnectionException`, `queue` puts it at the end of the
-   queue (`MessageQueue.enqueue`). The trace says which case it was. If
+   connection ended), the topic's `OfflinePolicy` decides: `drop` returns
+   `PublishResult.dropped`, `fail` throws `ConnectionException`, `queue`
+   puts it at the end of the queue (`MessageQueue.enqueue`) and returns
+   `PublishResult.queued`. The trace says which case it was. If
    the queue was full, the oldest message is dropped and a
    `MessageDroppedException` goes to `client.errors`. With the queue off
    (`maxQueueSize: 0`), throw `ConnectionException`.
@@ -175,12 +176,27 @@ Subscribing (when you call `listen`):
    param would be `+`), then the prefix → `bedaya/a1/telemetry`.
 3. The stream is lazy. Its `onListen`:
    - listens to `MqttTransport.messages` (every incoming message);
-   - `_addListener` → `SubscriptionRegistry.add`. Only the **first**
-     listener of a filter (or a higher QoS) subscribes for real, and only if
-     connected. Otherwise `_onConnected` does it later. A refusal goes to
+   - `_addListener` → `SubscriptionRegistry.add`, then `_syncBroker`. The
+     broker gets `SubscriptionRegistry.brokerFilters`: one subscription per
+     filter, **minus the filters another one covers** (`filterCovers` in
+     `transport/topic_filter.dart`: `bedaya/+/state` covers
+     `bedaya/a1/state`), each at the highest QoS it covers. Why: Mosquitto
+     sends a live message once per matching subscription, and every
+     broker sends retained messages again on each subscribe, so
+     overlapping subscriptions mean copies. `_syncBroker` subscribes what
+     is missing before it unsubscribes what is no longer needed (no gap:
+     the broker handles one connection's requests in order). Only while
+     connected; otherwise `_onConnected` does it later. A refusal goes to
      `client.errors` (context `newListener`), never to the stream: an
      error event on a stream listened to without `onError` would crash a
-     CLI program.
+     CLI program. A refused filter goes into `_refused` and covers
+     nothing, so the filters under it are subscribed one by one.
+   - A covered filter sends no SUBSCRIBE, so the broker sends no retained
+     message for it. `_retained` (filled by `_rememberRetained`, cleared on
+     every connect) keeps what the broker sent; the new stream gets the
+     matching ones from there, in a microtask.
+   - `send()` waits for the SUBACK of whatever covers its ack filter
+     (`_confirmationFor`).
    - Real: `MqttClientTransport.subscribe` completes on the broker's SUBACK
      (`onSubscribed`), throws `SubscriptionException` on a refusal
      (`onSubscribeFail`), and `ConnectionException` if the connection ends
@@ -188,8 +204,9 @@ Subscribing (when you call `listen`):
      completes at once, and one already requested waits for that same
      answer: `mqtt_client` sends no second request for either, so no
      second SUBACK would come.
-4. `cancel()` → `_removeListener` → `SubscriptionRegistry.remove`. The
-   **last** listener unsubscribes.
+4. `cancel()` → `_removeListener` → `SubscriptionRegistry.remove` →
+   `_syncBroker`. When the last listener of a wide filter leaves, the
+   narrower filters it covered get their own subscription.
 
 Receiving (for each message from the broker):
 
@@ -202,6 +219,10 @@ Receiving (for each message from the broker):
    - `TopicPattern.match`: not this topic → ignore. Otherwise it gives the
      params, like `{deviceId: a1}`.
    - Fixed params must match (`deviceId == 'a1'`).
+   - A retained message equal to the last payload this stream delivered
+     on that topic, on this connection, is a copy (from the cache, or a
+     swap of subscriptions): skip it. Live messages are never skipped, so
+     two equal readings both arrive.
    - `topic.codec.decode(payload)`. On failure: skip the message, send a
      `DecodeException` to `client.errors`, keep the stream going.
 3. The stream gets a `TopicMessage` (value + params + topic + retained).
@@ -228,6 +249,8 @@ Receiving (for each message from the broker):
       The delay is `ReconnectPolicy.delayFor(attempt)`
       (`reconnect/backoff.dart`): exponential, capped, with jitter.
    2. After the delay, `connect()` → `MqttTransport.connect`.
+      `client.reconnectNow()` → `ReconnectManager.retryNow` cancels the
+      waiting timer and runs this same attempt at once.
    3. Fails: `onAttemptFailed`, then the next attempt (or `onGaveUp` →
       `Failed` after `maxAttempts`).
    4. Works: `onReconnected` → `_onConnected` (Flow 1, step 4):
@@ -280,9 +303,12 @@ Controller: `await client.device('a1').send(Command.relay(on: true))`
    connection, and if the deadline passes first it throws
    `CommandTimeoutException`. A command that timed out is never sent
    later.
-3. Device side: `DeviceEndpoint.commands` delivers it; the app calls
+3. Device side: `DeviceEndpoint.commands` delivers it; the app switches,
+   calls `me.reportState(DeviceState({'relay': true}))` → publishes on
+   `bedaya/a1/state` (retained, queued while offline), then
    `me.ack(command)` → publishes `{"id": <same id>, "ok": true}` on the ack
-   topic.
+   topic. The controller shows the state (`DeviceRemote.state`,
+   `DeviceInfo.state`), not the command it sent.
 4. `DeviceRemote.send` gets an ack with the same id → returns it. No ack
    before the deadline → `CommandTimeoutException`. Either way it stops
    waiting for that id; the ack subscription stays for the next command.
@@ -290,19 +316,31 @@ Controller: `await client.device('a1').send(Command.relay(on: true))`
 ## Flow 7: all devices (DeviceRegistry)
 
 `client.devices` creates one `DeviceRegistry` (`device/device_registry.dart`)
-that listens to the status, telemetry and command ack topics of **all**
+that listens to the status, state, telemetry and command ack topics of **all**
 devices (`+` for `deviceId`). For each message it updates a `DeviceInfo`:
 
 - `online`: from the status payload; any live telemetry or ack also means
   online.
 - `lastSeen`: the time a **live** message arrived. A retained status
   (maybe old) leaves it unchanged.
+- `lastTelemetry`: the last telemetry value; status and ack updates keep
+  it.
+- `state`: the last reported `DeviceState` (retained, so known for an
+  offline device too). A cleared state (empty payload) sets it to `null`,
+  through `subscribeWithClears` like the status.
+
+A cleared status (empty retained payload) is skipped by `subscribe`, as
+always, but the registry subscribes through `subscribeWithClears` (a
+hidden hook in `bedaya_client.dart`), whose `onCleared` removes the
+device. `client.forgetDevice(id)` sends empty retained messages on the
+state and then the status topic, straight to the transport (never queued), and the broker passes it to
+every subscriber.
 
 ## Where to look when…
 
 | Symptom | Look at |
 |---|---|
-| `connect()` fails | The trace's `connect failed (...)` line, and `ConnectionException.cause`. TLS problems show a `HandshakeException`. |
+| `connect()` fails | The trace's `connect failed (...)` line, and `ConnectionException.cause`. TLS problems show a `HandshakeException`. `did not answer CONNECT within 5s` means the socket opened but no CONNACK came (`MqttClientTransport.connect`). |
 | Messages don't arrive | Trace `subscribe ...` and `received ...` lines. Same `topicPrefix` on both sides? `mosquitto_sub -t '#' -v` shows what the broker really gets. |
 | A stream gets nothing, but the data is there | `client.errors`: a `DecodeException` means the payload doesn't fit the topic's type. |
 | Status stays `online` after a device died | The broker waits 1.5 × `keepAlive` before sending the will. |

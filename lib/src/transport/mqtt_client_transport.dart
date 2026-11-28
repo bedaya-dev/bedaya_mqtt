@@ -118,12 +118,24 @@ class MqttClientTransport implements MqttTransport {
           code != null &&
           code != mqtt.MqttConnectReturnCode.noneSpecified &&
           code != mqtt.MqttConnectReturnCode.connectionAccepted;
-      throw ConnectionException(
-        refused
-            ? 'Broker refused the connection: ${code.name}'
-            : 'Could not connect to ${_client.server}:${_client.port}',
-        e,
-      );
+      final where = '${_client.server}:${_client.port}';
+      if (refused) {
+        throw ConnectionException(
+          'Broker refused the connection: ${code.name}',
+          e,
+        );
+      }
+      if (e is mqtt.NoConnectionException) {
+        // The socket opened and CONNECT went out, but no CONNACK came back
+        // in time. Its own message is misleading here ("maximum allowed
+        // connection attempts ({1}) were exceeded", while we keep
+        // retrying), so it is not kept as the cause.
+        throw ConnectionException(
+          'Broker at $where did not answer CONNECT within '
+          '${_seconds(_client.connectTimeoutPeriod)}',
+        );
+      }
+      throw ConnectionException('Could not connect to $where', e);
     }
 
     final status = _client.connectionStatus;
@@ -375,4 +387,10 @@ class MqttClientTransport implements MqttTransport {
     mqtt.MqttQos.exactlyOnce => Qos.exactlyOnce,
     _ => Qos.atMostOnce,
   };
+}
+
+/// `5000` → `5s`, `1500` → `1.5s`.
+String _seconds(int milliseconds) {
+  final s = milliseconds / 1000;
+  return s == s.roundToDouble() ? '${s.round()}s' : '${s}s';
 }

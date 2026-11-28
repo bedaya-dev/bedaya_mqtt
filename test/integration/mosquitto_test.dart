@@ -139,6 +139,94 @@ void main() {
         expect(ack.ok, isTrue);
       });
 
+      test('state: a controller that starts while the device is offline '
+          'learns the last state; forgetDevice clears it', () async {
+        final lamp = make();
+        final me = lamp.asDevice('lamp');
+        await within(lamp.connect());
+        expect(
+          await within(me.reportState(const DeviceState({'relay': true}))),
+          PublishResult.sent,
+        );
+        await lamp.disconnect(); // offline; the state stays retained
+
+        final controller = make();
+        final registry = controller.devices;
+        await within(controller.connect());
+        await until(() => registry['lamp']?.state != null);
+        print('  ${registry['lamp']}');
+        expect(registry['lamp']!.online, isFalse);
+        expect(registry['lamp']!.state!.flag('relay'), isTrue);
+
+        await within(controller.forgetDevice('lamp'));
+        await until(() => registry['lamp'] == null);
+        final fresh = make();
+        final freshRegistry = fresh.devices;
+        await within(fresh.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  after forget, a new client sees: ${freshRegistry.devices}');
+        expect(freshRegistry.devices, isEmpty);
+      });
+
+      test('overlapping filters: each message once (Mosquitto sends one copy '
+          'per matching subscription)', () async {
+        final lampClient = make();
+        final lamp = lampClient.asDevice('lamp');
+        await within(lampClient.connect());
+        await within(lamp.reportState(const DeviceState({'relay': true})));
+
+        final controller = make();
+        controller.devices; // bedaya/+/telemetry, +/state, ...
+        final readings = <num?>[];
+        final states = <bool?>[];
+        controller
+            .device('lamp')
+            .on(BedayaTopics.telemetry)
+            .listen((t) => readings.add(t.number('lux')));
+        controller
+            .device('lamp')
+            .state
+            .listen((s) => states.add(s.flag('relay')));
+        await within(controller.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+
+        await lamp.publish(BedayaTopics.telemetry, const Telemetry({'lux': 1}));
+        await lamp.publish(BedayaTopics.telemetry, const Telemetry({'lux': 1}));
+        await within(lamp.reportState(const DeviceState({'relay': false})));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  telemetry: $readings, state: $states');
+        // Two real readings (equal, and both kept), not four.
+        expect(readings, [1, 1]);
+        expect(states, [true, false]);
+      });
+
+      test('forgetDevice: the registry drops the device, a new client never '
+          'sees it, no error', () async {
+        final old = make();
+        old.asDevice('old-fan');
+        await within(old.connect());
+        await old.disconnect(); // "offline" stays retained
+
+        final controller = make();
+        final errors = <BedayaException>[];
+        controller.errors.listen(errors.add);
+        final registry = controller.devices;
+        await within(controller.connect());
+        await until(() => registry['old-fan'] != null);
+        print('  before: ${registry.devices.values}');
+
+        await within(controller.forgetDevice('old-fan'));
+        await until(() => registry['old-fan'] == null);
+        expect(errors, isEmpty);
+
+        final fresh = make();
+        final freshRegistry = fresh.devices;
+        await within(fresh.connect());
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        print('  a new client sees: ${freshRegistry.devices.keys}');
+        expect(freshRegistry.devices, isEmpty);
+      });
+
       test('login: right password connects, wrong one is refused', () async {
         final good = make(
           port: authPort,

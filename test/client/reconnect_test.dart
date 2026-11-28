@@ -186,6 +186,39 @@ void main() {
       expect(states.last, isA<Connected>());
     });
 
+    test('reconnectNow() skips the wait once the broker is back', () async {
+      // Retries an hour apart: only reconnectNow() can bring it back soon.
+      final patient = makeClient(
+        reconnect: const ReconnectPolicy(
+          initialDelay: Duration(hours: 1),
+          jitter: 0,
+        ),
+      );
+      final seen = <MqttConnectionState>[];
+      patient.connectionStates.listen(seen.add);
+      print('  before connect: reconnectNow() → ${patient.reconnectNow()}');
+      expect(patient.reconnectNow(), isFalse);
+      await patient.connect();
+      expect(patient.reconnectNow(), isFalse, reason: 'connected');
+
+      broker.stop();
+      transport.drop();
+      await patient.connectionStates.firstWhere((s) => s is Reconnecting);
+      // Broker still down: the attempt runs now, fails, and waits again.
+      expect(patient.reconnectNow(), isTrue);
+      await patient.connectionStates.firstWhere(
+        (s) => s is Reconnecting && s.attempt == 2,
+      );
+
+      broker.start();
+      expect(patient.reconnectNow(), isTrue);
+      await connected(patient).timeout(const Duration(seconds: 2));
+      print('  states: $seen');
+      expect(seen.whereType<Reconnecting>().map((s) => s.attempt), [1, 2]);
+      expect(patient.reconnectNow(), isFalse, reason: 'connected again');
+      await patient.close();
+    });
+
     test('becomes Failed after maxAttempts', () async {
       final limited = makeClient(
         reconnect: const ReconnectPolicy(

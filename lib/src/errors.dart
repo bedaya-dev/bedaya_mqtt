@@ -38,6 +38,12 @@ abstract class BedayaException implements Exception {
 ///   TLS problem (see [cause]).
 /// - `Broker refused the connection: notAuthorized`: wrong username or
 ///   password.
+/// - `Broker at host:port did not answer CONNECT within 5s`: the network
+///   connection opened, but the broker never answered. Often a busy or
+///   overloaded broker, or a port that is not MQTT. The client retries
+///   like any other failed attempt.
+/// - `the client was closed or disconnected before the connect completed`:
+///   `close()` or `disconnect()` cancelled a `connect()` that was waiting.
 /// - `Not connected`: publishing while offline with the queue turned off.
 class ConnectionException extends BedayaException {
   /// Creates the exception.

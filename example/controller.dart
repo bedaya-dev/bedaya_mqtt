@@ -36,7 +36,12 @@ Future<void> main(List<String> args) async {
     (s) => print('[status] ${s.online ? 'online' : 'offline'}'),
   );
   device.on(BedayaTopics.telemetry).listen((t) {
-    print('[telemetry] temp=${t['temp']} relay=${t['relay']}');
+    print('[telemetry] temp=${t.number('temp')}');
+  });
+  // What the device says it is. Retained, so the last known state shows up
+  // even while the device is offline. Show this, not the last command.
+  device.state.listen((s) {
+    print('[relay] ${s.flag('relay') == true ? 'ON' : 'OFF'}');
   });
 
   var on = true;

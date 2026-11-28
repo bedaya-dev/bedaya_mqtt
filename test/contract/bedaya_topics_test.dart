@@ -9,6 +9,7 @@ void main() {
       final topics = [
         BedayaTopics.telemetry,
         BedayaTopics.status,
+        BedayaTopics.state,
         BedayaTopics.command,
         BedayaTopics.commandAck,
       ];
@@ -25,6 +26,13 @@ void main() {
 
     test('status is retained', () {
       expect(BedayaTopics.status.retained, isTrue);
+    });
+
+    test('state is retained, QoS 1, and queued while offline', () {
+      expect(BedayaTopics.state.pattern.pattern, '{deviceId}/state');
+      expect(BedayaTopics.state.retained, isTrue);
+      expect(BedayaTopics.state.qos, Qos.atLeastOnce);
+      expect(BedayaTopics.state.offline, OfflinePolicy.queue);
     });
 
     test('command and commandAck are QoS 1', () {

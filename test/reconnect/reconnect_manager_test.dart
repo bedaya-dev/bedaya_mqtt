@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bedaya_mqtt/src/reconnect/backoff.dart';
 import 'package:bedaya_mqtt/src/reconnect/reconnect_manager.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -94,6 +95,34 @@ void main() {
     connecting.complete();
     await pumpEventQueue();
     expect(log, ['abandon']);
+  });
+
+  test('retryNow() runs the waiting attempt at once, as the same attempt', () {
+    fakeAsync((async) {
+      const slow = ReconnectPolicy(
+        initialDelay: Duration(seconds: 30),
+        jitter: 0,
+        maxAttempts: 2,
+      );
+      final (:manager, :log, done: _) = build(policy: slow, failures: 1);
+      expect(manager.retryNow(), isFalse, reason: 'not running yet');
+
+      manager.start();
+      expect(manager.retryNow(), isTrue);
+      expect(manager.retryNow(), isFalse, reason: 'already connecting');
+      async.flushMicrotasks();
+      print('  after retryNow at ${async.elapsed}: $log');
+      // Attempt 1 ran now and failed; attempt 2 waits its normal delay.
+      expect(log, ['retry 1 in 30000ms', 'retry 2 in 30000ms']);
+
+      expect(manager.retryNow(), isTrue);
+      async.flushMicrotasks();
+      print('  after the 2nd retryNow: $log');
+      expect(log.last, 'reconnected');
+      expect(async.elapsed, Duration.zero);
+      expect(manager.retryNow(), isFalse, reason: 'round over');
+      expect(async.pendingTimers, isEmpty);
+    });
   });
 
   test('does nothing with ReconnectPolicy.never()', () {

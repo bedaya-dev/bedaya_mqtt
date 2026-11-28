@@ -17,15 +17,21 @@ Future<void> main() async {
     retryFirstConnect: true,
   );
 
-  // --- Device: publishes telemetry and answers commands. ---
+  // --- Device: publishes telemetry, answers commands, reports its state. ---
   final fanClient = BedayaClient(config());
   // asDevice before connect: it sets the Last Will.
   final livingRoomFan = fanClient.asDevice('living-room-fan');
   await fanClient.connect();
 
-  livingRoomFan.commands.listen((command) {
+  livingRoomFan.commands.listen((command) async {
     print('device got: ${command.name} ${command.params}');
-    livingRoomFan.ack(command);
+    if (command.name == 'relay') {
+      // ... switch the relay, then report the real position ...
+      await livingRoomFan.reportState(
+        DeviceState({'relay': command.params['on']}),
+      );
+    }
+    await livingRoomFan.ack(command);
   });
 
   // --- Controller: watches the device and sends it a command. ---
@@ -45,8 +51,12 @@ Future<void> main() async {
   );
   print('controller got: ${await firstReading}');
 
+  final reportedOn = livingRoomFanRemote.state.firstWhere(
+    (s) => s.flag('relay') == true,
+  );
   final ack = await livingRoomFanRemote.send(Command.relay(on: true));
   print('ack: ${ack.ok ? 'ok' : ack.error}');
+  print('state: ${await reportedOn}');
 
   await controllerClient.close();
   await fanClient.close();

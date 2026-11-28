@@ -16,6 +16,22 @@ bool topicMatchesFilter(String filter, String topic) {
   return f.length == t.length;
 }
 
+/// Whether every topic that matches [narrow] also matches [wide].
+///
+/// `bedaya/+/state` covers `bedaya/lamp/state`; `a/#` covers `a`, `a/+`
+/// and `a/#`; `a/+` does not cover `a/#`. Every filter covers itself.
+bool filterCovers(String wide, String narrow) {
+  final w = wide.split('/');
+  final n = narrow.split('/');
+  for (var i = 0; i < w.length; i++) {
+    if (w[i] == '#') return true;
+    if (i >= n.length || n[i] == '#') return false;
+    if (w[i] == '+') continue;
+    if (n[i] == '+' || n[i] != w[i]) return false;
+  }
+  return w.length == n.length;
+}
+
 /// Throws an [ArgumentError] if [topic] can't be published to.
 ///
 /// A topic name must not be empty and must not contain wildcards.

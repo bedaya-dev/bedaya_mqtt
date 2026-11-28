@@ -1,4 +1,5 @@
-// A fake device: publishes telemetry every 2 seconds and answers commands.
+// A fake device: publishes telemetry every 2 seconds, answers commands, and
+// reports its relay state.
 //
 //   dart run example/simulated_device.dart [deviceId] [topicPrefix] [host[:port]]
 //
@@ -40,11 +41,15 @@ Future<void> main(List<String> args) async {
   print('Device "$deviceId" online under "$prefix/". Ctrl+C to stop.');
 
   var relayOn = false;
+  // The device is the source of truth: report the state once after
+  // connecting, and after every change (before the ack).
+  await me.reportState(DeviceState({'relay': relayOn}));
   me.commands.listen((command) async {
     print('[command] $command');
     if (command.name == 'relay' && command.params['on'] is bool) {
       relayOn = command.params['on'] as bool;
       print('  relay is now ${relayOn ? 'ON' : 'OFF'}');
+      await me.reportState(DeviceState({'relay': relayOn}));
       await me.ack(command);
     } else {
       await me.ack(command, error: 'unknown command "${command.name}"');
@@ -56,14 +61,15 @@ Future<void> main(List<String> args) async {
     final telemetry = Telemetry({
       'temp': double.parse((22 + random.nextDouble() * 6).toStringAsFixed(1)),
       'humidity': 40 + random.nextInt(20),
-      'relay': relayOn,
     });
-    try {
-      await me.publish(BedayaTopics.telemetry, telemetry);
-      print('[telemetry] $telemetry');
-    } on ConnectionException catch (e) {
-      print('[telemetry] not sent: ${e.message}');
-    }
+    // Telemetry is dropped while offline (a late reading would look
+    // current); the result says so.
+    final result = await me.publish(BedayaTopics.telemetry, telemetry);
+    print(
+      result == PublishResult.dropped
+          ? '[telemetry] dropped (offline)'
+          : '[telemetry] $telemetry',
+    );
   });
 
   // Ctrl+C: say goodbye properly, so the status becomes offline right away.
