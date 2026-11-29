@@ -1,3 +1,9 @@
+## Unreleased
+
+- `llms.txt`: the whole public API on one page for AI coding assistants,
+  with the rules that are easy to get wrong. All its Dart snippets
+  compile, and its test example passes.
+
 ## 0.3.1
 
 - **`reconnectNow()` starts the backoff over when its attempt fails.**

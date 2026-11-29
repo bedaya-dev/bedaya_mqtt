@@ -871,6 +871,11 @@ For Flutter widget tests (`testWidgets`), see
   the broker was asked for.
 - The offline queue lives in memory: it is lost if the app stops. To keep
   it across restarts, implement `MessageQueue` (see above).
+- **Using an AI coding assistant?** Point it to
+  [`llms.txt`](https://github.com/bedaya-dev/bedaya_mqtt/blob/main/llms.txt):
+  the whole API on one page, with the rules that are easy to get wrong.
+  It also ships in the package, so the assistant can read it from your
+  pub cache.
 
 See also [Common mistakes](#common-mistakes) and
 [Delivery guarantees](#delivery-guarantees).

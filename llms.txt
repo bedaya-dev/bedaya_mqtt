@@ -1,0 +1,266 @@
+# bedaya_mqtt
+
+> Typed, reliable MQTT for Dart: reconnect, offline queue, typed topics.
+> Pure Dart (Flutter, CLI, server, web). Built on `mqtt_client`. One
+> client can be a controller (watches devices, sends commands) or a
+> device (publishes data, answers commands).
+
+This file is for AI coding assistants. It lists the whole public API in
+one page, with the rules that are easy to get wrong. Everything here is
+exported by `package:bedaya_mqtt/bedaya_mqtt.dart`; test helpers come
+from `package:bedaya_mqtt/testing.dart`. Do not import `package:mqtt_client`
+for things this package already does (reconnect, resubscribe, JSON, Last
+Will, command acks).
+
+Docs:
+
+- [README](https://github.com/bedaya-dev/bedaya_mqtt/blob/main/README.md): full guide, Flutter usage, delivery guarantees, errors
+- [API reference](https://pub.dev/documentation/bedaya_mqtt/latest/)
+- [Architecture](https://github.com/bedaya-dev/bedaya_mqtt/blob/main/doc/ARCHITECTURE.md): how each flow works inside
+- [Contract](https://github.com/bedaya-dev/bedaya_mqtt/blob/main/contract/contract.yaml): topics and payloads for firmware
+
+## Install
+
+```yaml
+dependencies:
+  bedaya_mqtt: ^0.3.1
+```
+
+## Controller: watch a device, send it a command
+
+```dart
+import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+
+Future<void> main() async {
+  final client = BedayaClient(ClientConfig(host: 'broker.hivemq.com'));
+  await client.connect();
+
+  final lamp = client.device('lamp');
+  lamp.on(BedayaTopics.telemetry).listen((t) => print(t.number('temp')));
+  lamp.status.listen((s) => print('online: ${s.online}'));
+  lamp.state.listen((s) => print('relay: ${s.flag('relay')}'));
+
+  final ack = await lamp.send(Command.relay(on: true)); // waits for the ack
+  print(ack.ok ? 'done' : 'failed: ${ack.error}');
+
+  await client.close();
+}
+```
+
+## Device: publish data, answer commands
+
+```dart
+import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+
+Future<void> main() async {
+  final client = BedayaClient(ClientConfig(host: 'broker.hivemq.com'));
+  final me = client.asDevice('lamp'); // BEFORE connect (sets the Last Will)
+  await client.connect();             // publishes {"online": true}, retained
+
+  var relay = false;
+  await me.reportState(DeviceState({'relay': relay}));
+
+  me.commands.listen((c) async {
+    if (c.name == 'relay') {
+      relay = c.params['on'] == true;
+      await me.reportState(DeviceState({'relay': relay})); // state first
+      await me.ack(c);                                     // then the ack
+    } else {
+      await me.ack(c, error: 'unknown command ${c.name}');
+    }
+  });
+
+  await me.publish(BedayaTopics.telemetry, Telemetry({'temp': 24.5}));
+}
+```
+
+## API
+
+`BedayaClient(ClientConfig config, {MqttTransport? transport, MessageQueue? queue})`
+
+- `Future<void> connect()`: throws `ConnectionException` on failure
+  (unless `retryFirstConnect: true`, then it retries).
+- `Future<void> disconnect()`: goes offline; streams and queue are kept;
+  `connect()` again later.
+- `Future<void> close()`: disconnects and ends every stream. The client
+  can't be used after. Does not wait for publishes in flight and does not
+  send the offline queue.
+- `MqttConnectionState connectionState`, `Stream<MqttConnectionState> connectionStates`:
+  sealed: `Disconnected`, `Connecting`, `Connected`,
+  `Reconnecting(attempt, nextDelay)`, `Failed(error)`.
+- `bool reconnectNow()`: skip the reconnect wait (call on network events
+  and app resume). Returns `false` if there is nothing to retry.
+- `Stream<BedayaException> errors`: bad payloads, dropped messages,
+  refused subscriptions. Streams keep working after these.
+- `int queuedMessages`
+- `DeviceRemote device(String id)`: controller role. Cheap, call it often.
+- `DeviceEndpoint asDevice(String id)`: device role. Once per client,
+  before `connect()`.
+- `DeviceRegistry devices`: every device on the broker.
+- `Future<void> forgetDevice(String id)`: clears its retained status and
+  state on the broker. Needs a connection.
+- `Future<PublishResult> publish<T>(Topic<T> topic, T value, {Map<String, String> params, DateTime? deadline})`
+- `Stream<TopicMessage<T>> subscribe<T>(Topic<T> topic, {Map<String, String> params})`:
+  lazy (subscribes on listen, unsubscribes on cancel). `TopicMessage` has
+  `value`, `params`, `topic` (full, with prefix), `retained`.
+
+`ClientConfig({required String host, ...})`: `port`, `clientId` (random
+if null), `username`, `password`, `useTls`, `caCertificate` /
+`clientCertificate` / `clientKey` (PEM text, not paths), `useWebSocket`,
+`webSocketPath` (`/mqtt`), `keepAlive`, `topicPrefix` (`'bedaya'`),
+`reconnect` (`ReconnectPolicy`), `retryFirstConnect` (`false`),
+`maxQueueSize` (100; 0 = no queue), `queueTtl`, `logger` (`print` works).
+
+`ReconnectPolicy({initialDelay: 1s, maxDelay: 30s, multiplier: 2, jitter: 0.2, maxAttempts: null})`,
+`ReconnectPolicy.never()`. A failed attempt started by `reconnectNow()`
+restarts the backoff at `initialDelay`.
+
+`DeviceRemote` (from `client.device(id)`):
+
+- `Stream<T> on<T>(Topic<T> topic)`: values only, `{deviceId}` filled in.
+- `Stream<DeviceStatus> status` (`.online`), `Stream<DeviceState> state`.
+- `Future<CommandAck> send(Command command, {Duration timeout = 10s})`:
+  throws `CommandTimeoutException` if no ack in time. A failed ack
+  (`ok: false`) is returned, not thrown. While offline it waits for the
+  connection within the timeout; a command that timed out is never sent
+  later.
+
+`DeviceEndpoint` (from `client.asDevice(id)`):
+
+- `Future<PublishResult> publish<T>(Topic<T> topic, T value)`
+- `Future<PublishResult> reportState(DeviceState state)`: the whole state
+  each time (retained). After connecting and after every change.
+- `Stream<Command> commands`
+- `Future<PublishResult> ack(Command command, {String? error})`
+
+`DeviceRegistry` (from `client.devices`): `Map<String, DeviceInfo> devices`,
+`DeviceInfo? operator [](String id)`, `Stream<Map<String, DeviceInfo>> changes`.
+`DeviceInfo`: `id`, `online`, `lastSeen` (null = only a retained status
+is known, maybe old), `lastTelemetry`, `state`.
+
+Messages:
+
+- `Telemetry(Map<String, Object?> values)`: any readings. Read with
+  `t.number('temp')`, `t.flag('door')`, `t.text('mode')`, or `t['temp']`.
+  The typed getters return `null` if missing or of another type;
+  `flag` accepts only JSON `true`/`false`.
+- `DeviceState(Map<String, Object?> values)`: same getters.
+- `DeviceStatus(online: bool)`
+- `Command(String name, {Map<String, dynamic> params})`, `Command.relay(on: bool)`.
+  `id` is random; compare it to skip a duplicate (QoS 1 may deliver twice).
+- `CommandAck`: `commandId`, `ok`, `error`.
+
+`PublishResult`: `sent` (broker has it), `queued` (offline, sent after
+reconnect), `dropped` (offline and the topic drops).
+
+Errors (all extend `BedayaException`, with `message` and `cause`):
+`ConnectionException`, `PublishDeadlineException` (a
+`ConnectionException`), `CommandTimeoutException`,
+`MessageDroppedException`, `SubscriptionException`, `DecodeException`.
+
+## Standard topics
+
+Patterns have no prefix; the client adds `topicPrefix` (`bedaya/` by default).
+
+| Topic | On the wire | Payload | QoS | Retained | While offline |
+|---|---|---|---|---|---|
+| `BedayaTopics.telemetry` | `bedaya/{deviceId}/telemetry` | `Telemetry` | 0 | no | dropped |
+| `BedayaTopics.status` | `bedaya/{deviceId}/status` | `DeviceStatus` | 1 | yes | dropped |
+| `BedayaTopics.state` | `bedaya/{deviceId}/state` | `DeviceState` | 1 | yes | queued |
+| `BedayaTopics.command` | `bedaya/{deviceId}/command` | `Command` | 1 | no | fail (`send` waits) |
+| `BedayaTopics.commandAck` | `bedaya/{deviceId}/command/ack` | `CommandAck` | 1 | no | queued |
+
+## Your own typed topic
+
+```dart
+class Alarm {
+  Alarm(this.level);
+  factory Alarm.fromJson(Map<String, dynamic> json) =>
+      Alarm(json['level'] as String);
+  final String level;
+  Map<String, dynamic> toJson() => {'level': level};
+}
+
+final alarm = Topic.json(
+  '{deviceId}/alarm',             // no prefix; {name} is a param
+  fromJson: Alarm.fromJson,
+  toJson: (a) => a.toJson(),
+  qos: Qos.atLeastOnce,           // default
+  retained: false,                // default
+  offline: OfflinePolicy.queue,   // default; or drop / fail
+);
+
+// device side:     me.publish(alarm, Alarm('high'));
+// controller side: client.device('lamp').on(alarm).listen(...);
+// any side:        client.subscribe(alarm).listen((m) => m.params['deviceId']);
+```
+
+## Tests without a broker
+
+```dart
+import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+import 'package:bedaya_mqtt/testing.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('the controller sees the telemetry', () async {
+    final broker = MemoryBroker();
+    BedayaClient newClient() => BedayaClient(
+      const ClientConfig(host: 'memory'),
+      transport: MemoryTransport(broker),
+    );
+
+    final device = newClient();
+    final me = device.asDevice('lamp');
+    final controller = newClient();
+    await device.connect();
+    await controller.connect();
+
+    final next = controller.device('lamp').on(BedayaTopics.telemetry).first;
+    await me.publish(BedayaTopics.telemetry, const Telemetry({'temp': 21}));
+    expect((await next).number('temp'), 21);
+
+    await device.close();
+    await controller.close();
+  });
+}
+```
+
+Test hooks: `MemoryTransport.drop()` (network loss; the Last Will fires),
+`MemoryBroker.stop()` / `start()` (broker down), `broker.retained`.
+In Flutter `testWidgets` (fake clock), use `await tester.pump(Duration.zero)`,
+not `tester.pump()`, and close every client before the test ends.
+
+## Rules that are easy to get wrong
+
+- Call `asDevice(id)` **before** `connect()`, or it throws `StateError`.
+  One device per client.
+- Both sides must use the same `topicPrefix` and device id, or they never
+  see each other (no error).
+- Never give two clients the same `clientId`: the broker kicks one off and
+  both reconnect forever. Leave it `null`.
+- Device ids can't contain `/`, `+` or `#` (`ArgumentError`).
+- Every command needs an `ack`, also a failed one
+  (`me.ack(c, error: '...')`), or `send` waits until its timeout.
+- Show the device's reported `state`, not the last command sent.
+- A device that changes state while shutting down:
+  `await me.reportState(...)`, then `await client.close()`. `close()`
+  does not send it for you.
+- Telemetry and status are dropped while offline on purpose (old readings
+  look current). Use a topic with QoS 1 and `OfflinePolicy.queue` (the
+  `Topic.json` default) for data that must arrive.
+- Create streams once (e.g. in `initState` or a `late final` field), not
+  in a Flutter `build` method.
+- In apps, don't `await connect()` on the UI path; show `connectionStates`
+  instead. Disable command buttons while not `Connected`.
+- On Android, call `client.reconnectNow()` on app resume
+  (`AppLifecycleListener(onResume: ...)`) and on connectivity changes:
+  background apps lose the network with no event when they come back.
+- A Flutter release build needs the Android `INTERNET` permission and
+  the macOS `com.apple.security.network.client` entitlement.
+- Bad payloads never break a stream: they are skipped and reported on
+  `client.errors`.
+- With an ACL that refuses a subscription, Mosquitto accepts it silently
+  and sends nothing. A silent stream: check the broker ACL first.
+- Debug with `ClientConfig(logger: print)`: every connect, publish,
+  receive, queue and reconnect step is traced.
