@@ -62,6 +62,13 @@ class ReconnectManager {
   Future<void>? _inFlight;
   bool _running = false;
   int _attempt = 0;
+
+  /// The backoff step of the next delay: like [_attempt], but set back to
+  /// the start when an attempt from [retryNow] fails.
+  int _step = 0;
+
+  /// Whether the attempt in flight was started by [retryNow].
+  bool _early = false;
   Object? _lastError;
 
   /// Whether a round of retries is in progress.
@@ -73,6 +80,7 @@ class ReconnectManager {
     if (_running || !policy.enabled) return;
     _running = true;
     _attempt = 0;
+    _step = 0;
     _lastError = null;
     _scheduleNext();
   }
@@ -96,14 +104,19 @@ class ReconnectManager {
   /// because the app knows the network is back.
   ///
   /// It is the same attempt (same number, counted once toward
-  /// [ReconnectPolicy.maxAttempts]); if it fails, the next delay is the
-  /// one the policy gives for the next attempt. Returns `false`, and does
-  /// nothing, if no attempt is waiting: not running, or an attempt is
-  /// already connecting.
+  /// [ReconnectPolicy.maxAttempts]). If it fails, the backoff starts over:
+  /// the next attempt waits [ReconnectPolicy.initialDelay], then the
+  /// delays grow again. The caller just said the network is likely back,
+  /// and networks often come up in steps (mobile data, then Wi-Fi), so an
+  /// early attempt can fail just before a later one would work.
+  ///
+  /// Returns `false`, and does nothing, if no attempt is waiting: not
+  /// running, or an attempt is already connecting.
   bool retryNow() {
     final timer = _timer;
     if (!_running || timer == null) return false;
     timer.cancel();
+    _early = true;
     unawaited(_try());
     return true;
   }
@@ -116,7 +129,8 @@ class ReconnectManager {
       onGaveUp(_lastError);
       return;
     }
-    final delay = policy.delayFor(_attempt, random: _random);
+    _step++;
+    final delay = policy.delayFor(_step, random: _random);
     onRetryScheduled(_attempt, delay);
     _timer = Timer(delay, _try);
   }
@@ -131,12 +145,15 @@ class ReconnectManager {
 
   Future<void> _attemptOnce() async {
     _timer = null;
+    final early = _early;
+    _early = false;
     try {
       await connect();
     } catch (e) {
       _lastError = e;
       if (!_running) return;
       onAttemptFailed?.call(_attempt, e);
+      if (early) _step = 0;
       _scheduleNext();
       return;
     }

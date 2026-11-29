@@ -182,6 +182,10 @@ its relay, its mode. Every Bedaya board reports `relay` there.
   offline still learns the last known state (check `online` to know if
   it is current). While offline, the device queues its state, so the
   broker gets the newest one after the reconnect.
+- **Before shutting down on purpose**, a device that changes its state
+  while doing so (relay released) reports that state and waits for it,
+  then closes. `close()` does not send it for you; see
+  [Shutting down](#shutting-down).
 
 ```dart
 // Controller: a switch that follows the device.
@@ -274,6 +278,17 @@ It runs the attempt the client was waiting for, now, and returns `false`
 when there is nothing to do (connected, already connecting,
 `Disconnected` or `Failed`; call `connect()` for those two).
 
+Network events often come in a burst: mobile data comes up, then Wi-Fi a
+second later, and the attempt started by the first event can fail while
+the phone switches networks. So when an attempt started by
+`reconnectNow()` fails, the backoff starts over: the next attempt comes
+after `initialDelay` (about 1s), then 2s, 4s, …, not after `maxDelay`.
+One call per event is enough. The attempts still count toward
+`maxAttempts`.
+
+On Android, also call it when the app comes back to the foreground; see
+[Background apps lose the network](#background-apps-lose-the-network).
+
 What `await client.connect()` does when the first attempt fails:
 
 | `retryFirstConnect` | `await connect()` |
@@ -302,11 +317,33 @@ Call it when you are done: at the end of a script, or in a widget's
 `disconnect()` only closes the connection. Streams stay open, the offline
 queue keeps its messages, and a later `connect()` brings everything back.
 Use it to go offline for a while, for example while the app is in the
-background.
+background. On Android the network of a background app may go anyway, so
+call `connect()` (or `reconnectNow()`) on resume either way; see
+[Background apps lose the network](#background-apps-lose-the-network).
 
 In the device role both publish `offline` before closing. A client that
 never shuts down cleanly (the app is killed) is reported offline by the
 broker through the Last Will.
+
+**A device that changes its state while shutting down** (turns the relay
+off, releases a motor) should report the new state first, and wait for
+it:
+
+```dart
+await me.reportState(DeviceState({'relay': false}));
+await client.close();
+```
+
+`close()` does **not** wait for messages still on their way, and does not
+send the offline queue: a `reportState` that is queued (`PublishResult.queued`,
+because the client is reconnecting) stays in the queue (with the default
+in-memory queue it is lost with the client), and the broker keeps the old
+state. `await reportState(...)` completes with
+`PublishResult.sent` once the broker has it. Without the report, the
+broker keeps the last state (`{"relay": true}`) next to
+`{"online": false}`, and a controller shows an offline device whose relay
+looks on. In Flutter, `dispose` can't wait; see
+[A device screen](#a-device-screen).
 
 ## Delivery guarantees
 
@@ -368,12 +405,17 @@ While not connected, what `publish` does depends on the topic's
 |---|---|---|
 | `queue` (default) | Kept (`PublishResult.queued`), and sent in order after the next connect (after resubscribing), waiting for the broker's confirmation of each QoS 1 or 2 message | `commandAck`, `state`, your own topics |
 | `drop` | Thrown away; `publish` returns `PublishResult.dropped` | `telemetry`, `status` |
-| `fail` | `publish` throws `ConnectionException` | `command` |
+| `fail` | `publish` throws `ConnectionException` | `command`, but `device.send()` doesn't throw at once: it waits for the connection within its timeout (below) |
 
 Telemetry is dropped because a reading replayed after a reconnect looks
 current. Commands are never queued: `device.send()` waits for the
-connection only until its timeout, and a command that timed out is
-**never** sent later. Pick a policy for your own topics:
+connection only until its timeout (10s by default, then
+`CommandTimeoutException`), and a command that timed out is **never**
+sent later. While it waits, the command seems to hang, and nothing tells
+the user that it waits for the connection, not for the device. In an app,
+disable command buttons while not `Connected` (see
+[Command buttons](#command-buttons)). The wait is traced at `info`
+(`offline: ... waits up to ... for the connection`). Pick a policy for your own topics:
 
 ```dart
 final alarm = Topic.json(
@@ -575,6 +617,88 @@ The screen owns the client it gets: it closes it in `dispose`. Create the
 client once (in `main`, or in the state of the widget that opens this
 screen), not in a `build` method.
 
+### Background apps lose the network
+
+On Android, an app in the background can lose the network **while the
+phone is online**: Android blocks the network of background apps (on some
+phones after about half a minute). The connection drops, every reconnect
+fails with `Failed host lookup`, and the broker publishes the Last Will,
+so a device app shows as offline. When the app comes back to the
+foreground, no network event comes (the phone's network never changed),
+so the client waits for its next scheduled attempt, up to `maxDelay`.
+
+Try at once on resume, next to the network events:
+
+```dart
+late final AppLifecycleListener _lifecycle;
+StreamSubscription<List<ConnectivityResult>>? _network;
+
+@override
+void initState() {
+  super.initState();
+  _lifecycle = AppLifecycleListener(onResume: client.reconnectNow);
+  _network = Connectivity().onConnectivityChanged.listen(
+    (_) => client.reconnectNow(),
+  );
+  // ...
+}
+
+@override
+void dispose() {
+  _lifecycle.dispose();
+  _network?.cancel();
+  // ...
+}
+```
+
+`reconnectNow()` does nothing when there is nothing to retry, so calling
+it too often is fine. If the app called `disconnect()` when it went to the
+background, call `connect()` on resume instead.
+
+### Command buttons
+
+`device.send()` while the client is reconnecting doesn't fail at once: it
+waits for the connection, up to its timeout. To the user the button looks
+stuck. Disable command buttons (or show "waiting for connection") while
+not `Connected`:
+
+```dart
+FilledButton(
+  onPressed: _state is Connected
+      ? () => client.device('lamp').send(Command.relay(on: true))
+      : null,
+  child: const Text('Turn on'),
+)
+```
+
+### A device screen
+
+A screen in the device role that changes its state when it closes (turns
+the torch off) should report that state before closing the client.
+`dispose` can't wait, so start a helper without awaiting it; the helper
+awaits each step:
+
+```dart
+@override
+void dispose() {
+  unawaited(_shutDown()); // dispose can't wait; _shutDown does
+  super.dispose();
+}
+
+Future<void> _shutDown() async {
+  await torch.off();
+  try {
+    // Wait for the broker, but not forever on a dead link.
+    await me
+        .reportState(DeviceState({'relay': false}))
+        .timeout(const Duration(seconds: 2));
+  } on TimeoutException {
+    // The broker keeps the old state; `online: false` still says it is old.
+  }
+  await client.close();
+}
+```
+
 ### Widget tests
 
 `testWidgets` runs on a fake clock. With the in-memory broker from
@@ -638,11 +762,11 @@ client.devices.changes.listen((all) {
 
 `client.devices.devices` is the same map right now, and
 `client.devices['a1']` one device. The registry listens to the status,
-telemetry and command ack topics of every device, and keeps this per
-device:
+state, telemetry and command ack topics of every device, and keeps this
+per device:
 
-- `online`: from the status topic. Any live telemetry or ack also counts
-  as online.
+- `online`: from the status topic. Any live state, telemetry or ack also
+  counts as online.
 - `lastSeen`: when the last **live** message arrived. `null` means the
   only thing known is the retained status the broker kept, which may be
   days old.

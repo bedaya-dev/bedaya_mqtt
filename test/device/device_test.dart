@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:bedaya_mqtt/bedaya_mqtt.dart';
 import 'package:bedaya_mqtt/testing.dart';
 import 'package:test/test.dart';
@@ -59,6 +61,28 @@ void main() {
       print('  statuses: $statuses');
       expect(statuses, [true, false]);
     });
+
+    test(
+      'a final state reported before close() is kept by the broker',
+      () async {
+        await me.reportState(const DeviceState({'relay': true}));
+        // Shutting down on purpose: release the relay, report it, then close.
+        final result = await me.reportState(
+          const DeviceState({'relay': false}),
+        );
+        await deviceClient.close();
+
+        String retained(String topic) =>
+            utf8.decode(broker.retained['bedaya/a1/$topic']!.payload);
+        print(
+          '  result: $result, state: ${retained('state')}, '
+          'status: ${retained('status')}',
+        );
+        expect(result, PublishResult.sent);
+        expect(retained('state'), '{"relay":false}');
+        expect(retained('status'), '{"online":false}');
+      },
+    );
 
     test('the Last Will says offline when the connection drops', () async {
       final statuses = <bool>[];
