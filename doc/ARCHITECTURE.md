@@ -246,13 +246,18 @@ Receiving (for each message from the broker):
    `Connected` and not inside `disconnect()`.
 3. `ReconnectManager.start` (`reconnect/reconnect_manager.dart`):
    1. `onRetryScheduled(attempt, delay)` → state `Reconnecting`.
-      The delay is `ReconnectPolicy.delayFor(attempt)`
-      (`reconnect/backoff.dart`): exponential, capped, with jitter.
+      The delay is `ReconnectPolicy.delayFor(step)`
+      (`reconnect/backoff.dart`): exponential, capped, with jitter. `step`
+      follows `attempt`, but goes back to 1 when an attempt started by
+      `retryNow` fails (the backoff starts over; see below).
    2. After the delay, `connect()` → `MqttTransport.connect`.
       `client.reconnectNow()` → `ReconnectManager.retryNow` cancels the
       waiting timer and runs this same attempt at once.
    3. Fails: `onAttemptFailed`, then the next attempt (or `onGaveUp` →
-      `Failed` after `maxAttempts`).
+      `Failed` after `maxAttempts`). If the attempt came from `retryNow`,
+      the next one waits `initialDelay` again, not `maxDelay`: network
+      events come in bursts, and the first attempt often fails while the
+      phone switches networks.
    4. Works: `onReconnected` → `_onConnected` (Flow 1, step 4):
       resubscribe, online, send the queue.
 4. `disconnect()` sets `_disconnecting` on its first line, so a drop

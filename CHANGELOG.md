@@ -1,3 +1,28 @@
+## 0.3.1
+
+- **`reconnectNow()` starts the backoff over when its attempt fails.**
+  The next attempt now comes after `initialDelay` (about 1s), then 2s,
+  4s, …, instead of `maxDelay` (30s by default). Network events often
+  come in a burst (mobile data, then Wi-Fi), and the attempt started by
+  the first one can fail while the phone switches networks; before, the
+  app then stayed offline for up to `maxDelay`. Attempts still count
+  toward `maxAttempts`.
+- The "waits up to … for the connection" trace (a `send()` or other
+  deadline publish while offline) is now `info` instead of `debug`: it
+  explains a command that seems to hang.
+- Docs:
+  - "Using in Flutter": Android blocks the network of background apps
+    while the phone is online, and no network event comes on resume;
+    call `reconnectNow()` from `AppLifecycleListener(onResume: ...)`.
+    Disable command buttons while not `Connected`. Shutting down a device
+    screen from `dispose`.
+  - "Shutting down" and "Device state": report the final state and await
+    it before `close()`; `close()` does not wait for messages on their
+    way and does not send the offline queue.
+  - "Offline queue": `device.send()` doesn't throw at once while offline;
+    it waits for the connection within its timeout.
+  - "All devices at once": the registry also listens to `state`.
+
 ## 0.3.0
 
 **Breaking:** `BedayaClient.publish`, `DeviceEndpoint.publish` and

@@ -516,8 +516,23 @@ class BedayaClient {
   /// nothing to do: connected, an attempt already connecting,
   /// [Disconnected] or [Failed] (call [connect] for those).
   ///
+  /// If this attempt fails, the backoff starts over: the next attempt
+  /// comes after [ReconnectPolicy.initialDelay] (1 second by default), not
+  /// after [ReconnectPolicy.maxDelay]. That matters because network events
+  /// often come in a burst (mobile data first, then Wi-Fi a second later),
+  /// and an attempt started by the first event can fail while the phone
+  /// switches networks.
+  ///
   /// ```dart
   /// Connectivity().onConnectivityChanged.listen((_) => client.reconnectNow());
+  /// ```
+  ///
+  /// On Android, an app in the background can lose the network while the
+  /// phone is still online, and no network event comes when it is back in
+  /// the foreground. Call this on resume too:
+  ///
+  /// ```dart
+  /// AppLifecycleListener(onResume: client.reconnectNow);
   /// ```
   bool reconnectNow() {
     if (_state is! Reconnecting) return false;
@@ -862,8 +877,10 @@ class BedayaClient {
 
       final remaining = deadline.difference(DateTime.now());
       if (remaining <= Duration.zero) break;
+      // Info, not debug: it explains a delay the user can see (a command
+      // that seems to hang while the client reconnects).
       _log(
-        BedayaLogLevel.debug,
+        BedayaLogLevel.info,
         'offline: ${message.topic} waits up to $remaining for the connection',
       );
       try {

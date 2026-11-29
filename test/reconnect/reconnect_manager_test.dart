@@ -125,6 +125,35 @@ void main() {
     });
   });
 
+  test('a failed retryNow() attempt starts the backoff over', () {
+    fakeAsync((async) {
+      const policy = ReconnectPolicy(
+        initialDelay: Duration(seconds: 1),
+        maxDelay: Duration(seconds: 30),
+        jitter: 0,
+        maxAttempts: 6,
+      );
+      final (:manager, :log, done: _) = build(policy: policy, failures: 4);
+      manager.start();
+      // Attempts 1-3 fail on their own: waits of 1s, 2s, 4s.
+      async.elapse(const Duration(seconds: 7));
+      expect(log.last, 'retry 4 in 8000ms');
+
+      // The app says the network is back, but attempt 4 fails too (the
+      // phone is still switching networks): the next wait is 1s again,
+      // not 16s.
+      expect(manager.retryNow(), isTrue);
+      async.flushMicrotasks();
+      print('  ${log.join('\n  ')}');
+      expect(log.last, 'retry 5 in 1000ms', reason: 'backoff starts over');
+
+      async.elapse(const Duration(seconds: 1));
+      expect(log.last, 'reconnected');
+      // Attempt numbers kept counting toward maxAttempts.
+      expect(log.where((l) => l.startsWith('retry')), hasLength(5));
+    });
+  });
+
   test('does nothing with ReconnectPolicy.never()', () {
     final (:manager, :log, done: _) = build(
       policy: const ReconnectPolicy.never(),
