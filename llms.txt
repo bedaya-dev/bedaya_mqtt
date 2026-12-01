@@ -23,7 +23,7 @@ Docs:
 
 ```yaml
 dependencies:
-  bedaya_mqtt: ^0.3.1
+  bedaya_mqtt: ^0.4.0
 ```
 
 ## Controller: watch a device, send it a command

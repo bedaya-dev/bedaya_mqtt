@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 
 - **Versions in the device status.** The status is now
   `{"online": true, "v": 1, "fw": "1.2.0"}`:
