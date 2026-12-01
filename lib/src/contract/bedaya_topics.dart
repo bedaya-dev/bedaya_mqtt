@@ -12,6 +12,14 @@ import 'messages/telemetry.dart';
 /// (like `bedaya`) in front, so `{deviceId}/telemetry` goes on the wire as
 /// `bedaya/a1/telemetry`.
 abstract final class BedayaTopics {
+  /// The version of the Bedaya contract this package speaks: the topics
+  /// and payloads in `contract/contract.yaml`.
+  ///
+  /// It goes up only for a change that old devices can't handle. New
+  /// fields, topics and commands don't change it. Every device sends its
+  /// own in its status (`v`, [DeviceStatus.contractVersion]).
+  static const int contractVersion = 1;
+
   /// Sensor readings from a device. QoS 0: a lost reading is replaced by
   /// the next one. Dropped while offline ([OfflinePolicy.drop]): a reading
   /// replayed after a reconnect would look current.

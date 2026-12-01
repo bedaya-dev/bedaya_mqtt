@@ -101,6 +101,19 @@ disconnects. If the connection dies, the broker publishes `offline` for it
 about 45 seconds with the default of 30 seconds. Lower `keepAlive` to notice
 sooner, at the cost of more traffic.
 
+Give the device a version, and controllers can see which firmware (or app
+version) each device runs, also while it is offline:
+
+```dart
+final fan = client.asDevice('living-room-fan', firmwareVersion: '1.2.0');
+// status on the wire: {"online": true, "v": 1, "fw": "1.2.0"}
+```
+
+`v` is the version of the Bedaya contract (the topics and payloads) the
+device speaks, `BedayaTopics.contractVersion`. It changes only for a change
+that old devices can't handle, so an app can tell old and new boards apart
+and talk to both. `fw` is free text the package doesn't read.
+
 Runnable versions are in [`example/`](example/): `example.dart` runs both
 roles in one program, and `simulated_device.dart` + `controller.dart` run in
 two terminals.
@@ -156,7 +169,7 @@ Topics are written without a prefix. The client adds
 | Topic | On the wire | Payload |
 |---|---|---|
 | `BedayaTopics.telemetry` | `bedaya/{deviceId}/telemetry` | `Telemetry`: any readings, like `{"temp": 24.5}` |
-| `BedayaTopics.status` | `bedaya/{deviceId}/status` | `DeviceStatus`: `{"online": true}`, retained |
+| `BedayaTopics.status` | `bedaya/{deviceId}/status` | `DeviceStatus`: `{"online": true, "v": 1, "fw": "1.2.0"}` (`fw` optional), retained |
 | `BedayaTopics.state` | `bedaya/{deviceId}/state` | `DeviceState`: what the device is, like `{"relay": true}`, retained |
 | `BedayaTopics.command` | `bedaya/{deviceId}/command` | `Command`: `{"id", "name", "params"}` |
 | `BedayaTopics.commandAck` | `bedaya/{deviceId}/command/ack` | `CommandAck`: `{"id", "ok", "error"?}` |
@@ -777,6 +790,10 @@ per device:
 - `state`: what it last reported it is (`d.state?.flag('relay')`).
   Retained, so it is known right after connecting, also for an offline
   device. See [Device state](#device-state).
+- `contractVersion` and `firmwareVersion`: from its status (`v` and
+  `fw`), so also known for an offline device. Show "update available" when
+  `firmwareVersion` is old, and handle a device whose `contractVersion`
+  isn't `BedayaTopics.contractVersion`.
 
 **The broker remembers every device id.** The status is retained, so
 every id that ever connected shows up here as an offline device, even one

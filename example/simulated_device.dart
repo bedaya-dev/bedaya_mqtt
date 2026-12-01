@@ -36,7 +36,7 @@ Future<void> main(List<String> args) async {
   client.errors.listen((e) => print('[error] $e'));
 
   // Before connect, so the Last Will (offline) is set.
-  final me = client.asDevice(deviceId);
+  final me = client.asDevice(deviceId, firmwareVersion: 'simulated-1.0');
   await client.connect();
   print('Device "$deviceId" online under "$prefix/". Ctrl+C to stop.');
 

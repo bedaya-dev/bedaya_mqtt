@@ -28,12 +28,16 @@ import '../topic/topic.dart';
 /// [reportState] after every change and once after connecting.
 class DeviceEndpoint {
   /// Use `client.asDevice(id)` instead.
-  DeviceEndpoint(this._client, this.id);
+  DeviceEndpoint(this._client, this.id, {this.firmwareVersion});
 
   final BedayaClient _client;
 
   /// This device's id, like `a1`.
   final String id;
+
+  /// The firmware or app version this device reports in its status
+  /// (`fw`), or `null`. Set with `client.asDevice(id, firmwareVersion: ...)`.
+  final String? firmwareVersion;
 
   Map<String, String> get _params => {'deviceId': id};
 

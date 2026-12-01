@@ -76,7 +76,7 @@ void main() {
 
       final status = utf8.decode(broker.retained['bedaya/a1/status']!.payload);
       print('retained status after close: $status');
-      expect(status, '{"online":false}');
+      expect(status, '{"online":false,"v":1}');
       expect(async.pendingTimers, isEmpty);
     });
   });

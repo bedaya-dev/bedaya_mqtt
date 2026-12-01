@@ -80,7 +80,91 @@ void main() {
         );
         expect(result, PublishResult.sent);
         expect(retained('state'), '{"relay":false}');
-        expect(retained('status'), '{"online":false}');
+        expect(retained('status'), '{"online":false,"v":1}');
+      },
+    );
+
+    test('every status carries v and fw: online, offline, Last Will', () async {
+      final broker = MemoryBroker();
+      BedayaClient board(MemoryTransport transport) {
+        final client = BedayaClient(
+          const ClientConfig(
+            host: 'memory',
+            reconnect: ReconnectPolicy.never(),
+          ),
+          transport: transport,
+        );
+        client.asDevice('b1', firmwareVersion: '1.2.0');
+        return client;
+      }
+
+      String status() =>
+          utf8.decode(broker.retained['bedaya/b1/status']!.payload);
+
+      final first = board(MemoryTransport(broker));
+      await first.connect();
+      await pumpEventQueue();
+      print('  online:      ${status()}');
+      expect(status(), '{"online":true,"v":1,"fw":"1.2.0"}');
+
+      await first.close(); // clean: the client publishes offline itself
+      print('  after close: ${status()}');
+      expect(status(), '{"online":false,"v":1,"fw":"1.2.0"}');
+
+      final transport = MemoryTransport(broker);
+      final second = board(transport);
+      await second.connect();
+      transport.drop(); // the broker publishes the Last Will
+      await pumpEventQueue();
+      print('  Last Will:   ${status()}');
+      expect(status(), '{"online":false,"v":1,"fw":"1.2.0"}');
+      await second.close();
+    });
+
+    test('the registry shows each device\'s versions, also offline', () async {
+      final broker = MemoryBroker();
+      final board = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(broker),
+      );
+      board.asDevice('b1', firmwareVersion: '1.2.0');
+      await board.connect();
+      await board.close(); // offline, versions kept in the retained status
+
+      final controller = BedayaClient(
+        const ClientConfig(host: 'memory'),
+        transport: MemoryTransport(broker),
+      );
+      final registry = controller.devices;
+      await controller.connect();
+      await pumpEventQueue();
+
+      final info = registry['b1']!;
+      print('  $info');
+      expect(info.online, isFalse);
+      expect(info.contractVersion, 1);
+      expect(info.firmwareVersion, '1.2.0');
+      await controller.close();
+    });
+
+    test(
+      'asDevice: firmwareVersion must match a second call, and not be empty',
+      () {
+        final client = BedayaClient(
+          const ClientConfig(host: 'memory'),
+          transport: MemoryTransport(MemoryBroker()),
+        );
+        expect(
+          () => client.asDevice('b1', firmwareVersion: ''),
+          throwsArgumentError,
+        );
+        final me = client.asDevice('b1', firmwareVersion: '1.0');
+        expect(me.firmwareVersion, '1.0');
+        expect(client.asDevice('b1', firmwareVersion: '1.0'), same(me));
+        expect(
+          () => client.asDevice('b1', firmwareVersion: '2.0'),
+          throwsStateError,
+        );
       },
     );
 

@@ -4,6 +4,7 @@ import '../client/bedaya_client.dart';
 import '../client/topic_message.dart';
 import '../contract/bedaya_topics.dart';
 import '../contract/messages/device_state.dart';
+import '../contract/messages/device_status.dart';
 import '../contract/messages/telemetry.dart';
 
 /// What the controller knows about one device.
@@ -15,6 +16,8 @@ class DeviceInfo {
     this.lastSeen,
     this.lastTelemetry,
     this.state,
+    this.contractVersion,
+    this.firmwareVersion,
   });
 
   /// The device id, like `a1`.
@@ -48,10 +51,26 @@ class DeviceInfo {
   /// ```
   final DeviceState? state;
 
+  /// The contract version the device speaks (`v` in its status), or
+  /// `null` until a status arrives. A status from before versions were
+  /// sent counts as 1.
+  ///
+  /// ```dart
+  /// final old = info.contractVersion != BedayaTopics.contractVersion;
+  /// ```
+  final int? contractVersion;
+
+  /// The device's firmware or app version (`fw` in its status), like
+  /// `1.2.0`, or `null` if it doesn't report one (or no status arrived
+  /// yet). Known also while the device is offline, because the status is
+  /// retained and the Last Will carries it too.
+  final String? firmwareVersion;
+
   @override
   String toString() =>
       'DeviceInfo($id, online: $online, lastSeen: $lastSeen, '
-      'lastTelemetry: $lastTelemetry, state: $state)';
+      'lastTelemetry: $lastTelemetry, state: $state, '
+      'v: $contractVersion, fw: $firmwareVersion)';
 }
 
 /// Every device on the broker (under the client's prefix), with its online
@@ -77,7 +96,7 @@ class DeviceRegistry {
         client,
         BedayaTopics.status,
         onCleared: (params) => _remove(params['deviceId']),
-      ).listen((m) => _update(m, online: m.value.online)),
+      ).listen((m) => _update(m, status: m.value)),
       subscribeWithClears(
         client,
         BedayaTopics.state,
@@ -111,11 +130,11 @@ class DeviceRegistry {
     await _changes.close();
   }
 
-  /// [online] comes from a status message. Any other live message means
-  /// the device is up.
+  /// Online and the versions come from a [status] message. Any other live
+  /// message means the device is up.
   void _update(
     TopicMessage<Object?> message, {
-    bool? online,
+    DeviceStatus? status,
     Telemetry? telemetry,
     DeviceState? state,
   }) {
@@ -126,10 +145,15 @@ class DeviceRegistry {
 
     _devices[id] = DeviceInfo(
       id: id,
-      online: online ?? (live || (previous?.online ?? false)),
+      online: status?.online ?? (live || (previous?.online ?? false)),
       lastSeen: live ? _clock() : previous?.lastSeen,
       lastTelemetry: telemetry ?? previous?.lastTelemetry,
       state: state ?? previous?.state,
+      contractVersion: status?.contractVersion ?? previous?.contractVersion,
+      // From the status only: a status without `fw` clears it.
+      firmwareVersion: status != null
+          ? status.firmwareVersion
+          : previous?.firmwareVersion,
     );
     _changes.add(devices);
   }
@@ -143,6 +167,8 @@ class DeviceRegistry {
       online: previous.online,
       lastSeen: previous.lastSeen,
       lastTelemetry: previous.lastTelemetry,
+      contractVersion: previous.contractVersion,
+      firmwareVersion: previous.firmwareVersion,
     );
     _changes.add(devices);
   }
