@@ -1,5 +1,22 @@
 ## Unreleased
 
+- **Versions in the device status.** The status is now
+  `{"online": true, "v": 1, "fw": "1.2.0"}`:
+  - `v`: the contract version the device speaks
+    (`BedayaTopics.contractVersion`, `DeviceStatus.contractVersion`). A
+    status without `v`, from an older device, reads as 1.
+  - `fw`: the device's firmware or app version, set with
+    `client.asDevice(id, firmwareVersion: '1.2.0')`
+    (`DeviceStatus.firmwareVersion`, `DeviceEndpoint.firmwareVersion`).
+    Optional.
+  - The online status, the offline status and the Last Will all carry
+    both, so the versions stay known while a device is offline.
+  - `DeviceInfo.contractVersion` and `DeviceInfo.firmwareVersion` in
+    `client.devices`.
+  - Not breaking: older clients ignore the new fields. Code that compares
+    a status payload byte for byte now sees `"v":1` in it.
+- `contract.yaml`: `v` (required) and `fw` in the status, and when the
+  contract version goes up.
 - `llms.txt`: the whole public API on one page for AI coding assistants,
   with the rules that are easy to get wrong. All its Dart snippets
   compile, and its test example passes.

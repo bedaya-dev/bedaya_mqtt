@@ -5,6 +5,10 @@
 # side is written by hand in lib/src/contract/ and must match this file.
 # A generator may produce code from it later.
 
+# The contract version. Devices send it in their status ("v"). It goes up
+# only for a change old devices can't handle (a field renamed or changed,
+# a rule made stricter). New optional fields, topics and commands keep it:
+# old devices ignore what they don't know.
 version: 1
 
 # Every topic starts with the prefix, then the device id:
@@ -40,17 +44,30 @@ topics:
     qos: 1
     retained: true
     description: >-
-      Whether the device is online. On connect the device publishes
-      {"online": true}, retained. It sets {"online": false} (retained,
-      QoS 1) as its MQTT Last Will, so the broker publishes it if the
-      device drops off. On a clean disconnect the device publishes
-      {"online": false} itself first.
+      Whether the device is online, and which versions it runs. On connect
+      the device publishes {"online": true, "v": 1, "fw": "..."}, retained.
+      It sets the same with "online": false (retained, QoS 1) as its MQTT
+      Last Will, so the broker publishes it if the device drops off. On a
+      clean disconnect the device publishes it itself first. All three
+      carry the same "v" and "fw", so the versions stay known while the
+      device is offline.
     payload:
       type: object
-      required: [online]
+      required: [online, v]
       properties:
         online: {type: boolean}
-    example: {"online": true}
+        v:
+          type: integer
+          description: >-
+            The contract version the device speaks: the "version" at the
+            top of this file. A status without "v" (sent before it was
+            added) counts as 1.
+        fw:
+          type: string
+          description: >-
+            The device's firmware (or app) version, like "1.2.0".
+            Optional, but every Bedaya board sends it. Free text.
+    example: {"online": true, "v": 1, "fw": "1.2.0"}
 
   state:
     pattern: "{prefix}/{deviceId}/state"

@@ -94,8 +94,9 @@ Future<void> main() async {
   refused subscriptions. Streams keep working after these.
 - `int queuedMessages`
 - `DeviceRemote device(String id)`: controller role. Cheap, call it often.
-- `DeviceEndpoint asDevice(String id)`: device role. Once per client,
-  before `connect()`.
+- `DeviceEndpoint asDevice(String id, {String? firmwareVersion})`: device
+  role. Once per client, before `connect()`. `firmwareVersion` goes in
+  every status as `fw`.
 - `DeviceRegistry devices`: every device on the broker.
 - `Future<void> forgetDevice(String id)`: clears its retained status and
   state on the broker. Needs a connection.
@@ -136,7 +137,8 @@ restarts the backoff at `initialDelay`.
 `DeviceRegistry` (from `client.devices`): `Map<String, DeviceInfo> devices`,
 `DeviceInfo? operator [](String id)`, `Stream<Map<String, DeviceInfo>> changes`.
 `DeviceInfo`: `id`, `online`, `lastSeen` (null = only a retained status
-is known, maybe old), `lastTelemetry`, `state`.
+is known, maybe old), `lastTelemetry`, `state`, `contractVersion` (`v`),
+`firmwareVersion` (`fw`). The versions are known also while offline.
 
 Messages:
 
@@ -145,7 +147,9 @@ Messages:
   The typed getters return `null` if missing or of another type;
   `flag` accepts only JSON `true`/`false`.
 - `DeviceState(Map<String, Object?> values)`: same getters.
-- `DeviceStatus(online: bool)`
+- `DeviceStatus(online: bool, contractVersion: int, firmwareVersion: String?)`:
+  `{"online": true, "v": 1, "fw": "1.2.0"}`. A status without `v` is 1.
+  `BedayaTopics.contractVersion` is the version this package speaks (1).
 - `Command(String name, {Map<String, dynamic> params})`, `Command.relay(on: bool)`.
   `id` is random; compare it to skip a duplicate (QoS 1 may deliver twice).
 - `CommandAck`: `commandId`, `ok`, `error`.

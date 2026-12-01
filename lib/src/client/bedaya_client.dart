@@ -372,11 +372,7 @@ class BedayaClient {
       if (endpoint != null) {
         // Straight to the transport: a stale "online" must never be queued.
         _log(BedayaLogLevel.info, 'device "${endpoint.id}" is online');
-        await _transport.publish(
-          _encode(BedayaTopics.status, DeviceStatus.onlineStatus, {
-            'deviceId': endpoint.id,
-          }),
-        );
+        await _transport.publish(_statusMessage(endpoint, online: true));
       }
 
       ready.complete();
@@ -472,11 +468,7 @@ class BedayaClient {
         // the Last Will says "offline" for us.
         try {
           await _transport
-              .publish(
-                _encode(BedayaTopics.status, DeviceStatus.offlineStatus, {
-                  'deviceId': endpoint.id,
-                }),
-              )
+              .publish(_statusMessage(endpoint, online: false))
               .timeout(const Duration(seconds: 2));
         } on Object catch (e) {
           _log(
@@ -656,16 +648,28 @@ class BedayaClient {
   ///
   /// Call this **before** [connect], because the device's Last Will
   /// (offline status) is sent when connecting. A client can be only one
-  /// device; calling this again with the same [id] returns the same
-  /// endpoint.
+  /// device; calling this again with the same [id] and [firmwareVersion]
+  /// returns the same endpoint.
+  ///
+  /// [firmwareVersion] (like `1.2.0`, or your app's version for a phone
+  /// acting as a device) goes in every status this device sends, as `fw`,
+  /// next to the contract version `v`: when online, when going offline,
+  /// and in the Last Will. Controllers read it from
+  /// `DeviceInfo.firmwareVersion`.
   ///
   /// Throws a [StateError] if connected, or if this client is already a
-  /// different device.
-  DeviceEndpoint asDevice(String id) {
+  /// different device (or the same one with another [firmwareVersion]),
+  /// and an [ArgumentError] if [firmwareVersion] is empty.
+  DeviceEndpoint asDevice(String id, {String? firmwareVersion}) {
     final existing = _endpoint;
     if (existing != null) {
-      if (existing.id == id) return existing;
-      throw StateError('This client is already device "${existing.id}"');
+      if (existing.id == id && existing.firmwareVersion == firmwareVersion) {
+        return existing;
+      }
+      throw StateError(
+        'This client is already device "${existing.id}"'
+        '${existing.id == id ? ' (firmware ${existing.firmwareVersion})' : ''}',
+      );
     }
     if (_state is Connected || _state is Connecting || _state is Reconnecting) {
       throw StateError(
@@ -673,17 +677,31 @@ class BedayaClient {
       );
     }
     _checkDeviceId(id);
+    if (firmwareVersion != null && firmwareVersion.isEmpty) {
+      throw ArgumentError.value(
+        firmwareVersion,
+        'firmwareVersion',
+        'must not be empty; leave it null instead',
+      );
+    }
 
-    final will = _encode(BedayaTopics.status, DeviceStatus.offlineStatus, {
-      'deviceId': id,
-    });
+    final endpoint = DeviceEndpoint(this, id, firmwareVersion: firmwareVersion);
+    final will = _statusMessage(endpoint, online: false);
     _log(
       BedayaLogLevel.info,
       'acting as device "$id" (Last Will: offline on ${will.topic})',
     );
     _lastWill = will;
-    return _endpoint = DeviceEndpoint(this, id);
+    return _endpoint = endpoint;
   }
+
+  /// The status message of [endpoint], with its versions.
+  RawMessage _statusMessage(DeviceEndpoint endpoint, {required bool online}) =>
+      _encode(
+        BedayaTopics.status,
+        DeviceStatus(online: online, firmwareVersion: endpoint.firmwareVersion),
+        {'deviceId': endpoint.id},
+      );
 
   // --------------------------------------------------------------------
   // Publish and subscribe
