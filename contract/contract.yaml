@@ -87,7 +87,9 @@ topics:
       type: object
       additionalProperties: true
       properties:
-        relay: {type: boolean, description: "Every Bedaya board reports it"}
+        relay:
+          type: boolean
+          description: "Only on boards that have a relay (see commands.relay)"
     example: {"relay": true}
 
   command:
@@ -126,7 +128,11 @@ topics:
         error: {type: string, description: "Only when ok is false"}
     example: {"id": "9f1c2a7b04de8361", "ok": true}
 
-# Commands every Bedaya board understands.
+# Well-known commands. They are optional: a board implements the ones that
+# fit its hardware. A board that implements one uses exactly this name,
+# these params and this state key, so any app can show the right control
+# without knowing the board. A board without it acks it like any unknown
+# command: ok=false with an error.
 commands:
   relay:
     params:
@@ -134,7 +140,8 @@ commands:
     example: {"id": "9f1c2a7b04de8361", "name": "relay", "params": {"on": true}}
     reports: >-
       After switching, the board publishes its state with "relay" set to
-      the real position ({"relay": true}), then the ack. If it can't
+      the real position ({"relay": true}), then the ack. Boards with a
+      relay report "relay" in every state, also after connecting. If it can't
       switch, it acks with ok=false and leaves the state as it is.
 
 # Connection settings boards should use.

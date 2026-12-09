@@ -1,3 +1,12 @@
+## Unreleased
+
+- **`relay` is optional.** It is a well-known command, not one every
+  board must have: a board with a relay uses the name `relay`, the param
+  `on` and the state key `relay`; a board without one (a sensor) leaves
+  `relay` out of its state and acks the command with `ok: false`.
+  Wording only (`contract.yaml`, docs); no code change, contract version
+  stays 1.
+
 ## 0.4.0
 
 - **Versions in the device status.** The status is now

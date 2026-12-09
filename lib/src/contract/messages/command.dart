@@ -25,7 +25,8 @@ class Command {
   Command(this.name, {this.params = const {}, String? id})
     : id = id ?? _newId();
 
-  /// Turns the device's relay on or off. Every Bedaya board understands it.
+  /// Turns the device's relay on or off. A well-known command: boards with
+  /// a relay understand it; others ack it with `ok: false`.
   factory Command.relay({required bool on}) =>
       Command('relay', params: {'on': on});
 
