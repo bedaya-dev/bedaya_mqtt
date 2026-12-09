@@ -29,8 +29,9 @@
 /// `Telemetry` is the other kind of data: readings that change by
 /// themselves (temperature, battery) and are not retained.
 ///
-/// The keys are up to the device. Every Bedaya board reports `relay`
-/// (a boolean), because every board understands `Command.relay`.
+/// The keys are up to the device. A board with a relay reports `relay`
+/// (a boolean), because it understands `Command.relay`; a board without
+/// one (a sensor, say) leaves it out, and `flag('relay')` gives `null`.
 class DeviceState {
   /// Creates a state from values by name, like `{'relay': true}`.
   const DeviceState(this.values);

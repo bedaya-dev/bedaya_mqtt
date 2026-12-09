@@ -183,7 +183,8 @@ missing or of another type. `t['name']` gives the raw value.
 
 Telemetry is for readings that change by themselves (temperature,
 battery). **State** is what the device *is* until something changes it:
-its relay, its mode. Every Bedaya board reports `relay` there.
+its relay, its mode. A board with a relay reports `relay` there; a board
+without one leaves it out.
 
 - **The device is the source of truth.** It reports its whole state with
   `reportState` once after connecting and after every change, including
